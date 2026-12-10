@@ -258,6 +258,7 @@ read_items() {
         /"Title": "(Error|TestFail)"/    { keep=1; err=1; next }
         /"line_type": "Location"/        { if (err) keep=1; next }
         /"Title": "Warning"/             { err=0; next }
+        /"raw": "help"/                  { if (err) keep=1 }
         /"raw":/                         { if (keep) txt = txt val($0) }
         END                              { if (keep && txt != "") print txt }
     ' "$REPORT" 2>/dev/null | head -n 14)
@@ -4254,6 +4255,7 @@ fail_details() { # top_row
         row=$(( top + 2 + n ))
         case "$line" in
             --\>*) sty_row 235 170 170 "$row"; put "$row" 5 "$STY" "  $line" ;;
+            help*) sty_row 170 225 190 "$row"; put "$row" 5 "$STY" "  $line" ;;
             *)     sty_row 255 235 235 "$row"; put "$row" 5 $'\033[1m'"$STY" "$line" ;;
         esac
         n=$((n+1))
