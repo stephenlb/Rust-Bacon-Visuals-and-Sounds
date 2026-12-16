@@ -7620,11 +7620,29 @@ scene_ok_xmas_sleigh() {
         done
     done
 
-    # the team: sleigh at x, reins, then two deer; y rides a slow arc
+    hol_snow "$f" 30
+    top=$(( sk / 2 - 2 ))
+    hol_ok_banner "$top" 250 248 255  70 40 110 \
+        "home for the holidays · all green" 214 206 240
+    # the team goes on last, so the banner never hides it
+    xsleigh_team "$f" "$top"
+}
+
+# The sleigh, its reins and two deer. It flies an arc through the open sky
+# above the banner: rows hat (y-2) to sparkle (y+3) stay clear of the banner
+# top when there is room, and on a short terminal it passes in front instead.
+xsleigh_team() { # frame banner_top
+    local f=$1 bt=$2 x y n r g span leg lo hi mid amp
+    lo=3; hi=$(( bt - 4 ))
+    if (( hi >= lo )); then
+        mid=$(( (lo + hi) / 2 )); amp=$(( (hi - lo) / 2 )); (( amp > 2 )) && amp=2
+    else
+        mid=$lo; amp=0
+    fi
     span=$(( W + 70 ))
     x=$(( (f * 7 / 10 + 20) % span - 40 ))   # enters a few seconds in
-    y=$(( sk * 22 / 100 + 2 + (${SIN[$(( (x + 40) * 30 / span % 60 ))]} - 500) / 260 ))
-    (( y < 3 )) && y=3
+    # a slow swell along the way, never leaving the band
+    y=$(( mid + (${SIN[$(( (x + 40) * 30 / span % 60 ))]} - 500) * amp / 500 ))
     leg=$(( (f / 2) % 2 ))
     # sparkle shaken off the runners, fading behind
     for (( n=1; n<=7; n++ )); do
@@ -7657,10 +7675,6 @@ scene_ok_xmas_sleigh() {
     else                       bgtable_sty 150 40 40 "$y"; fi
     put "$y" $(( x + 20 )) "$STY" "●"
 
-    hol_snow "$f" 30
-    top=$(( sk / 2 - 2 ))
-    hol_ok_banner "$top" 250 248 255  70 40 110 \
-        "home for the holidays · all green" 214 206 240
 }
 
 # --- christmas, pass: the snowman ------------------------------------------
