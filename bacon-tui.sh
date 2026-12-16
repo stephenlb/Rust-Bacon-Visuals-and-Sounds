@@ -4,6 +4,7 @@
 #   ./bacon-tui.sh [job]        # job defaults to `check`
 #   ./bacon-tui.sh --list-scenes        # every scene name, by state
 #   ./bacon-tui.sh --scene carousel     # preview one scene, no bacon needed
+#   ./bacon-tui.sh --holiday            # seasonal scenes (=christmas|hanukkah)
 #
 # It runs `bacon --headless` for you, telling bacon to auto-export a machine
 # readable report after every mission (`[exports.json_report]`), and tails
@@ -34,6 +35,11 @@
 #
 # A fresh variant is drawn each time the state flips, and never the same one
 # twice in a row.
+#
+# --holiday[=christmas|hanukkah] swaps in seasonal scenes (a decorated tree,
+# a sleigh over the rooftops, a snowman, a menorah; shorting lights, a melting
+# snowman, candles in a draft). In December they are mixed into the regular
+# rotation automatically; --no-holiday opts out.
 #
 # Keys: q quit · 1-4 switch job · r rerun · l cycle log view · p pause anim
 #       --scene mode: q quit · n/N next/prev scene · p pause anim
@@ -93,6 +99,14 @@ path = ".bacon-report.json"
 # resolved in main, once the tables exist.
 SCENE_ONLY=""
 LIST_SCENES=0
+# --holiday swaps the scene tables for the seasonal ones (see the holiday
+# section below the regular scenes). Off unless asked for on the command line.
+# In December the holiday scenes also join the regular rotation on their own
+# (mixed in, not replacing anything); --no-holiday keeps them out.
+HOLIDAY=0
+HOLIDAY_THEME=""
+HOLIDAY_BADGE=""
+NO_HOLIDAY=0
 
 usage() {
     cat <<'EOF'
@@ -104,6 +118,13 @@ usage: bacon-tui.sh [job] [options]
                        NAME is a variant from --list-scenes, with or without its
                        scene_ok_ / scene_fail_ prefix ("carousel", "fail:lava").
                        Fail scenes are shown with a sample failure list.
+                       "building" previews the compiling scene.
+  --holiday[=THEME]    seasonal scenes instead of the regular ones. THEME is
+                       christmas, hanukkah or all (the default: every holiday
+                       scene). The holiday set has its own pass and fail scenes.
+                       In December they are mixed into the regular rotation
+                       anyway, without the flag.
+  --no-holiday         keep the holiday scenes out, December included
   --list-scenes        print every scene name, grouped by state, and exit
   -h, --help           this message
 
@@ -119,6 +140,16 @@ while [ $# -gt 0 ]; do
             SCENE_ONLY=$2; shift 2 ;;
         --scene=*)   SCENE_ONLY=${1#*=}; shift ;;
         --list-scenes) LIST_SCENES=1; shift ;;
+        --holiday)   HOLIDAY=1; HOLIDAY_THEME=all; shift ;;
+        --no-holiday) NO_HOLIDAY=1; shift ;;
+        --holiday=*) HOLIDAY=1; HOLIDAY_THEME=${1#*=}; shift
+                     case "$HOLIDAY_THEME" in
+                         christmas|xmas) HOLIDAY_THEME=christmas ;;
+                         hanukkah|chanukah) HOLIDAY_THEME=hanukkah ;;
+                         all|"") HOLIDAY_THEME=all ;;
+                         *) echo "unknown holiday theme: $HOLIDAY_THEME" \
+                                 "(christmas, hanukkah, all)" >&2; exit 2 ;;
+                     esac ;;
         -h|--help)   usage; exit 0 ;;
         -*)          echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
         *)           JOB=$1; shift ;;
@@ -134,18 +165,20 @@ fi
 # sine lookup, 60 steps, scaled 0..999 (no floating point in bash)
 SIN=($(awk 'BEGIN{for(i=0;i<60;i++)printf "%d ",500+499*sin(6.28318530718*i/60)}'))
 
-# 5x5 block font, only the letters the banners need
-F_A=(" ### " "#   #" "#####" "#   #" "#   #")
-F_B=("#### " "#   #" "#### " "#   #" "#### ")
-F_D=("#### " "#   #" "#   #" "#   #" "#### ")
-F_E=("#####" "#    " "#### " "#    " "#####")
-F_F=("#####" "#    " "#### " "#    " "#    ")
-F_G=(" ####" "#    " "#  ##" "#   #" " ### ")
-F_I=("#####" "  #  " "  #  " "  #  " "#####")
-F_L=("#    " "#    " "#    " "#    " "#####")
-F_N=("#   #" "##  #" "# # #" "#  ##" "#   #")
-F_O=(" ### " "#   #" "#   #" "#   #" " ### ")
-F_U=("#   #" "#   #" "#   #" "#   #" " ### ")
+# 5x5 block font, only the letters the banners need. Written straight in block
+# glyphs: the half blocks round the bowls and corners and give N a smooth
+# diagonal, so the banners read as lettering rather than a pixel grid.
+F_A=("▄███▄" "█   █" "█████" "█   █" "█   █")
+F_B=("████▄" "█  ▄▀" "████▄" "█   █" "████▀")
+F_D=("████▄" "█   █" "█   █" "█   █" "████▀")
+F_E=("█████" "█    " "████ " "█    " "█████")
+F_F=("█████" "█    " "████ " "█    " "█    ")
+F_G=("▄███▄" "█    " "█  ▄▄" "█   █" "▀███▀")
+F_I=("█████" "  █  " "  █  " "  █  " "█████")
+F_L=("█    " "█    " "█    " "█    " "█████")
+F_N=("█▄  █" "█▀▄ █" "█ ▀▄█" "█  ▀█" "█   █")
+F_O=("▄███▄" "█   █" "█   █" "█   █" "▀███▀")
+F_U=("█   █" "█   █" "█   █" "█   █" "▀███▀")
 F_SP=("     " "     " "     " "     " "     ")
 
 # ------------------------------------------------------------- terminal ------
@@ -267,12 +300,26 @@ read_items() {
 # ----------------------------------------------------------------- clock -----
 
 # `date` is a fork; SECONDS is a builtin. One fork at startup covers the rest.
-EPOCH0=$(date +%s)
+read -r EPOCH0 MONTH < <(date '+%s %m')
 now() { printf '%s' $(( EPOCH0 + SECONDS )); }
 
 # ---------------------------------------------------------------- colors -----
 
+# Channels are clamped to 0..255. Pulsing colors (200 + pulse/12 and the like)
+# overshoot at the top of their swing, and a terminal drops a 38;2/48;2 code
+# with a channel over 255 entirely: the text keeps whatever color came
+# before, which is how the BUILDING banner went dark with a lime bottom row.
+# One bitwise test spots any out-of-range channel; only those pay for clamping.
 sty() { # fg r g b, bg r g b -> STY
+    if (( ($1 | $2 | $3 | $4 | $5 | $6) & ~255 )); then
+        local -a c=("$1" "$2" "$3" "$4" "$5" "$6"); local i
+        for i in 0 1 2 3 4 5; do
+            (( c[i] > 255 )) && c[i]=255
+            (( c[i] < 0 )) && c[i]=0
+        done
+        STY=$'\033[38;2;'"${c[0]};${c[1]};${c[2]}"$'m\033[48;2;'"${c[3]};${c[4]};${c[5]}"m
+        return
+    fi
     STY=$'\033[38;2;'"$1;$2;$3"$'m\033[48;2;'"$4;$5;$6"m
 }
 
@@ -290,10 +337,12 @@ bg_at() { # row -> BGR BGG BGB
            BGR=$(( 12 + 210 * t / 1000 ))
            BGG=$(( 6  + 26  * t / 1000 ))
            BGB=$(( 8  + 30  * t / 1000 )) ;;
-        2) t=$(( BG_LVL * (500 + 500 * $1 / H) / 1000 ))
-           BGR=$(( 40 + 150 * t / 1000 ))
-           BGG=$(( 24 + 100 * t / 1000 ))
-           BGB=$(( 6  + 20  * t / 1000 )) ;;
+        2) # a deep forge glow: dark enough at its brightest that the pale
+           # banner still stands well clear of it
+           t=$(( BG_LVL * (400 + 600 * $1 / H) / 1000 ))
+           BGR=$(( 30 + 96 * t / 1000 ))
+           BGG=$(( 18 + 56 * t / 1000 ))
+           BGB=$(( 8  + 12 * t / 1000 )) ;;
         3) if (( $1 < HZ )); then
                BGR=${SKY_R[$1]}; BGG=${SKY_G[$1]}; BGB=${SKY_B[$1]}
            else
@@ -424,42 +473,132 @@ fill_row() { # row r g b
 #   OUT -> FRAME_OUT (may be empty: nothing changed)
 PREV_ROW=()
 SEG_STRIDE=1024                      # segment slots per row
-SC=(); SE=(); SS=(); ST=(); NSEG=()  # start col, end col (excl.), style, text
+ATOMROW=()
+SC=(); SE=(); SS=(); ST=(); SA=(); NSEG=()  # start col, end col (excl.), style,
+                                            # text, atomic flag
+
+# put_atom row col width text: one segment carrying several styles. A segment
+# per style change is what compose_frame normally makes, and its clipping is
+# quadratic in segments per row; a banner row cut into strokes and shadow
+# cells would be ~40 of them. Here the styles stay inside the text, with ESC
+# spelled \036 so the frame split does not see them, behind a \035width\035
+# header (the escapes make ${#text} useless as a width). The caller keeps it
+# on screen; an atomic segment clips what is under it but is never cut itself.
+put_atom() {
+    OUT+=$'\033['"$1;$2H"$'\035'"$3"$'\035'"$4"
+}
 
 # add the segment (r c sty txt) to its row, clipping what it paints over.
 # Reads the caller's locals (bash dynamic scope).
 seg_add() {
     [ -n "$txt" ] && [ -n "$r" ] || return 0
-    local e k n b sc se t
-    e=$(( c + ${#txt} )); b=$(( r * SEG_STRIDE )); n=${NSEG[r]:-0}
-    for (( k=0; k<n; k++ )); do
-        se=${SE[b+k]}
-        (( se <= c )) && continue            # dead, or entirely to the left
-        sc=${SC[b+k]}
-        (( sc >= e )) && continue            # entirely to the right
-        t=${ST[b+k]}
+    local e k n b sc se t atom=0
+    if [[ $txt == $'\035'* ]]; then       # atomic: see put_atom
+        t=${txt#$'\035'}; e=$(( c + ${t%%$'\035'*} )); atom=1
+    else
+        e=$(( c + ${#txt} ))
+    fi
+    b=$(( r * SEG_STRIDE )); n=${NSEG[r]:-0}
+    # rows holding an atomic segment (never cut; anything later just paints
+    # over it) need the extra SA test; the rest skip it
+    local hasa=${ATOMROW[r]:-0}
+    (( atom )) && ATOMROW[r]=1
+    for (( k=b; k<b+n; k++ )); do
+        # dead, entirely to the left, or entirely to the right: one arithmetic
+        # test, since this loop is the hottest code in the whole render
+        if (( hasa )); then (( SE[k] <= c || SC[k] >= e || SA[k] )) && continue
+        else                (( SE[k] <= c || SC[k] >= e )) && continue; fi
+        se=${SE[k]}; sc=${SC[k]}; t=${ST[k]}
         if (( sc < c )); then
             if (( se > e )); then            # new one sits inside: keep both ends
-                SC[b+n]=$e; SE[b+n]=$se; SS[b+n]=${SS[b+k]}; ST[b+n]=${t:e-sc}
-                n=$(( n + 1 ))
+                SC[b+n]=$e; SE[b+n]=$se; SS[b+n]=${SS[k]}; ST[b+n]=${t:e-sc}
+                SA[b+n]=0; n=$(( n + 1 ))
             fi
-            ST[b+k]=${t:0:c-sc}; SE[b+k]=$c
+            ST[k]=${t:0:c-sc}; SE[k]=$c
         elif (( se > e )); then
-            SC[b+k]=$e; ST[b+k]=${t:e-sc}
+            SC[k]=$e; ST[k]=${t:e-sc}
         else
-            SE[b+k]=0                        # fully covered
+            SE[k]=0                          # fully covered
         fi
     done
-    SC[b+n]=$c; SE[b+n]=$e; SS[b+n]=$sty; ST[b+n]=$txt
+    SC[b+n]=$c; SE[b+n]=$e; SS[b+n]=$sty; ST[b+n]=$txt; SA[b+n]=$atom
     NSEG[r]=$(( n + 1 ))
+}
+
+# Scene transitions. When what is on screen changes (state flip, a new
+# variant, n/N in preview) the outgoing frame is kept, row by row, from
+# PREV_ROW, and the incoming scene wipes down over it behind a lit seam,
+# eased out over TRANS_N frames. compose_frame does the substitution, so
+# scenes know nothing about it. A resize or view change just redraws.
+TRANS_N=12
+TRANS_K=-1          # frames into the wipe, -1 when idle
+TRANS_EDGE=0        # seam row, 0 when idle
+TRANS_STY=""; TRANS_BEAM=""
+TRANS_FLUSH=0       # the wipe just ended: compose once more even if OUT is
+                    # unchanged (paused), so the last outgoing rows are replaced
+OLD_ROW=()
+
+trans_start() { # incoming state
+    local r
+    OLD_ROW=()
+    (( ${#PREV_ROW[@]} )) || return 0      # nothing on screen yet
+    for r in "${!PREV_ROW[@]}"; do OLD_ROW[r]=${PREV_ROW[r]}; done
+    case $1 in
+        ok)   sty 190 255 214 40 120 74 ;;
+        fail) sty 255 150 150 120 26 32 ;;
+        *)    sty 255 214 140 120 76 14 ;;
+    esac
+    TRANS_STY=$STY; TRANS_BEAM=${SPACES// /▀}
+    TRANS_K=0
+}
+
+trans_step() {
+    local u
+    (( TRANS_K < 0 )) && { TRANS_EDGE=0; return; }
+    TRANS_K=$(( TRANS_K + 1 ))
+    if (( TRANS_K >= TRANS_N )); then
+        TRANS_K=-1; TRANS_EDGE=0; OLD_ROW=(); TRANS_FLUSH=1; return
+    fi
+    u=$(( TRANS_N - TRANS_K ))              # ease-out cubic
+    TRANS_EDGE=$(( 1 + (H - 1) - (H - 1) * u * u * u / (TRANS_N * TRANS_N * TRANS_N) ))
+    # the cubic tail crawls; once the seam reaches the status bar, finish
+    (( TRANS_EDGE >= H - 1 )) && { TRANS_K=-1; TRANS_EDGE=0; OLD_ROW=(); TRANS_FLUSH=1; }
+}
+
+# flatten_raster VAR: a cached static raster (an OUT fragment built once per
+# window size) is resolved over the backdrop table once, and each row it
+# touches becomes a single full-width atomic segment. A skyline of a dozen
+# houses is otherwise a dozen segments on every row it covers, every frame.
+# Only valid over a fixed backdrop (BG_KIND 4), which is where rasters live.
+COMPOSE_COLLECT=0; ROWSTR=()
+flatten_raster() { # varname
+    local _name=$1 _frag _r _out="" _save=$OUT _s
+    local -a _rows _pc
+    eval "_frag=\$$_name"
+    OUT=$_frag; ROWSTR=(); COMPOSE_COLLECT=1; compose_frame
+    (( ${#ROWSTR[@]} )) || { COMPOSE_COLLECT=0; OUT=$_save; return 0; }
+    _rows=("${!ROWSTR[@]}")
+    OUT=""
+    for _r in "${_rows[@]}"; do OUT+=${BGFILL[$_r]:-}; done
+    OUT+=$_frag; ROWSTR=(); compose_frame
+    COMPOSE_COLLECT=0
+    for _r in "${_rows[@]}"; do
+        [ -n "${BGFILL[$_r]:-}" ] && (( _r >= 1 && _r < H )) || continue
+        _s=${ROWSTR[$_r]}
+        local IFS=$'\033'; set -f; _pc=($_s); set +f; IFS=$'\036'
+        _out+=$'\033['"$_r;1H"$'\035'"$W"$'\035'"${_pc[*]}"
+        unset IFS
+    done
+    eval "$_name=\$_out"
+    OUT=$_save
 }
 
 compose_frame() {
     # split on the bare ESC byte via IFS: `${OUT//$'\033['/...}` would be
     # quadratic on UTF-8 text in bash 3.2 (over a second per frame)
     local IFS=$'\033' part i hd pre sg mv r="" c=0 sty="" txt="" s k b
-    local -a parts
-    NSEG=()
+    local -a parts ap
+    NSEG=(); ATOMROW=()
     set -f
     parts=($OUT)
     set +f
@@ -494,10 +633,27 @@ compose_frame() {
     (( ${#NSEG[@]} )) || return 0     # bash 3.2 + set -u: empty "${!a[@]}" errors
     for r in "${!NSEG[@]}"; do
         s=""; b=$(( r * SEG_STRIDE ))
-        for (( k=0; k<NSEG[r]; k++ )); do
-            (( SE[b+k] > 0 )) &&
-                s+=$'\033[0m\033['"$r;${SC[b+k]}H${SS[b+k]}${ST[b+k]}"
+        for (( k=b; k<b+NSEG[r]; k++ )); do
+            (( SE[k] > 0 )) || continue
+            if (( SA[k] )); then
+                # \036 -> ESC by split and join: ${txt//…/…} on UTF-8
+                # text costs ~10ms a row in bash 3.2
+                txt=${ST[k]#$'\035'*$'\035'}
+                IFS=$'\036'; set -f; ap=($txt); set +f; IFS=$'\033'
+                s+=$'\033[0m\033['"$r;${SC[k]}H${ap[*]}"
+            else
+                s+=$'\033[0m\033['"$r;${SC[k]}H${SS[k]}${ST[k]}"
+            fi
         done
+        (( COMPOSE_COLLECT )) && { ROWSTR[r]=$s; continue; }   # flatten_raster
+        # mid-transition: rows under the seam still show the outgoing frame
+        if (( TRANS_EDGE && r < H )); then
+            if (( r == TRANS_EDGE )); then
+                s=$'\033[0m\033['"$r;1H$TRANS_STY$TRANS_BEAM"
+            elif (( r > TRANS_EDGE )) && [ -n "${OLD_ROW[r]:-}" ]; then
+                s=${OLD_ROW[r]}
+            fi
+        fi
         if [ "$s" != "${PREV_ROW[r]:-}" ]; then
             FRAME_OUT+=$s
             PREV_ROW[r]=$s
@@ -510,10 +666,13 @@ center() { # -> COL for a string length
     (( COL < 1 )) && COL=1
 }
 
-# BIG[] = 5 rows of block text for the given word
+# BIG[] = 5 rows of block text for the given word, BIGRUN[] the same rows as
+# "offset:glyphs" runs with the blanks dropped. Painting runs instead of whole
+# rows keeps the gaps between strokes transparent: the drop shadow and the
+# scene behind both show through, rather than the row's spaces wiping them.
 bigtext() {
-    local word=$1 i n c row var
-    BIG=("" "" "" "" "")
+    local word=$1 i n c row var run off
+    BIG=("" "" "" "" ""); BIGRUN=("" "" "" "" "")
     for (( n=0; n<${#word}; n++ )); do
         c=${word:n:1}
         [ "$c" = " " ] && var=F_SP || var=F_$c
@@ -523,31 +682,113 @@ bigtext() {
         done
     done
     for (( i=0; i<5; i++ )); do
-        BIG[$i]=${BIG[$i]//\#/█}
+        row=${BIG[$i]}; run=""; off=0
+        for (( n=0; n<=${#row}; n++ )); do
+            c=${row:n:1}
+            if [ -n "$c" ] && [ "$c" != " " ]; then
+                [ -n "$run" ] || off=$n
+                run+=$c
+            elif [ -n "$run" ]; then
+                BIGRUN[$i]+="$off:$run "; run=""
+            fi
+        done
     done
-    BIG_W=${#BIG[0]}
+    BIG_W=$(( ${#BIG[0]} - 1 ))       # the trailing letter gap is not ink
 }
 
 # The three banners never change; rasterize them once instead of per frame.
-bigtext "ALL GOOD";     BANNER_OK=("${BIG[@]}");   BANNER_OK_W=$BIG_W
-bigtext "BUILD FAILED"; BANNER_FAIL=("${BIG[@]}"); BANNER_FAIL_W=$BIG_W
-bigtext "BUILDING";     BANNER_BLD=("${BIG[@]}");  BANNER_BLD_W=$BIG_W
+bigtext "ALL GOOD";     BANNER_OK=("${BIG[@]}");   BANNER_OK_RUN=("${BIGRUN[@]}");   BANNER_OK_W=$BIG_W
+bigtext "BUILD FAILED"; BANNER_FAIL=("${BIG[@]}"); BANNER_FAIL_RUN=("${BIGRUN[@]}"); BANNER_FAIL_W=$BIG_W
+bigtext "BUILDING";     BANNER_BLD=("${BIG[@]}");  BANNER_BLD_RUN=("${BIGRUN[@]}");  BANNER_BLD_W=$BIG_W
 
-# draw_big <top> <banner array name> <fr fg fb> <sr sg sb>   shadow last
+# Face shading, top row to bottom: + lifts toward white, - sinks toward black,
+# in 1/1000ths. Reads as light falling on the letters from above.
+BIG_SHADE=(110 50 0 -45 -100)
+BIG_SHEEN_W=5                    # columns in the light sweep
+# The shadow sits one column right on the same row. A cell is about twice as
+# tall as it is wide, so a row-down offset would land a whole stroke-height
+# below the face and fill the letter counters (A reads as R). With that
+# offset the face hides every shadow cell except the one just past the end of
+# each run, so only those are drawn: one cell per run instead of a second copy
+# of the word, which keeps the per-row segment count (compose_frame's cost)
+# close to what a flat banner costs.
+
+# mix one channel: c by p/1000 toward white (p>0) or black (p<0) -> MIX
+mixc() {
+    if (( $2 >= 0 )); then MIX=$(( $1 + (255 - $1) * $2 / 1000 ))
+    else MIX=$(( $1 * (1000 + $2) / 1000 )); fi
+}
+
+# draw_big <top> <banner array name> <fr fg fb> <sr sg sb>
+# The face is graded top-lit, and a slanted sheen sweeps across it every ~7s
+# (driven by FRAME, so it holds still when the animation is paused).
 draw_big() {
     local top=$1 arr=$2 fr=$3 fg=$4 fb=$5 sr=${6:-} sg=${7:-} sb=${8:-}
-    local i row rows w
-    eval "rows=(\"\${${arr}[@]}\"); w=\${${arr}_W}"
+    local i row w runs tok off txt len a z p cr cg cb sx lum face hi shd x fast=0
+    eval "w=\${${arr}_W}"
     center "$w"
+    (( COL >= 1 && COL + w + 1 <= W )) && fast=1   # whole banner on screen
+    # dark lettering (on pale scenes) gets a softer grade and sheen
+    lum=$(( (fr * 3 + fg * 6 + fb) / 10 ))
+    sx=$(( (FRAME * 3) % (w + 150) - BIG_SHEEN_W - 5 ))
     for (( i=0; i<5; i++ )); do
         row=$(( top + i ))
         (( row > H-2 )) && break
-        if [ -n "$sr" ] && (( row+1 <= H-2 )); then
-            sty_row "$sr" "$sg" "$sb" $(( row + 1 ))
-            put $(( row + 1 )) $(( COL + 1 )) "$STY" "${rows[$i]}"
+        bg_at "$row"
+        p=${BIG_SHADE[$i]}
+        (( lum < 110 )) && p=$(( p / 2 ))
+        mixc "$fr" "$p"; cr=$MIX; mixc "$fg" "$p"; cg=$MIX; mixc "$fb" "$p"; cb=$MIX
+        sty "$cr" "$cg" "$cb" "$BGR" "$BGG" "$BGB"; face=$STY
+        p=$(( lum < 110 ? 380 : 700 ))
+        mixc "$cr" "$p"; a=$MIX; mixc "$cg" "$p"; z=$MIX; mixc "$cb" "$p"
+        sty "$a" "$z" "$MIX" "$BGR" "$BGG" "$BGB"; hi=$STY
+        shd=""
+        if [ -n "$sr" ]; then
+            # half-blended into the backdrop: depth, not a second word
+            sty $(( (sr + BGR) / 2 )) $(( (sg + BGG) / 2 )) $(( (sb + BGB) / 2 )) \
+                "$BGR" "$BGG" "$BGB"; shd=$STY
         fi
-        sty_row "$fr" "$fg" "$fb" "$row"
-        put "$row" "$COL" "$STY" "${rows[$i]}"
+        eval "runs=\${${arr}_RUN[$i]}"
+        if (( fast )); then
+            # the whole row as one atomic segment: gaps are painted with the
+            # backdrop (as the old opaque banner was), strokes and shadow
+            # cells keep their own colors inside it
+            face=${face//$'\033'/$'\036'}; hi=${hi//$'\033'/$'\036'}
+            shd=${shd//$'\033'/$'\036'}
+            local body="" pos=-1 first=-1
+            for tok in $runs; do
+                off=${tok%%:*}; txt=${tok#*:}; len=${#txt}
+                (( first < 0 )) && { first=$off; pos=$off; }
+                (( off > pos )) && body+="$face${SPACES:0:off-pos}"
+                a=$(( sx + (4 - i) - off )); z=$(( a + BIG_SHEEN_W ))
+                if (( z <= 0 || a >= len )); then
+                    body+="$face$txt"
+                else
+                    (( a < 0 )) && a=0
+                    (( z > len )) && z=$len
+                    body+="$face${txt:0:a}$hi${txt:a:z-a}$face${txt:z}"
+                fi
+                pos=$(( off + len ))
+                [ -n "$shd" ] && { body+="$shd${txt:len-1}"; pos=$(( pos + 1 )); }
+            done
+            (( first >= 0 )) && put_atom "$row" $(( COL + first )) $(( pos - first )) "$body"
+            continue
+        fi
+        for tok in $runs; do
+            off=${tok%%:*}; txt=${tok#*:}; len=${#txt}; x=$(( COL + off ))
+            # sheen columns inside this run, slanted one column per row
+            a=$(( sx + (4 - i) - off )); z=$(( a + BIG_SHEEN_W ))
+            if (( z <= 0 || a >= len )); then
+                put "$row" "$x" "$face" "$txt"
+            else
+                (( a < 0 )) && a=0
+                (( z > len )) && z=$len
+                (( a > 0 )) && put "$row" "$x" "$face" "${txt:0:a}"
+                put "$row" $(( x + a )) "$hi" "${txt:a:z-a}"
+                (( z < len )) && put "$row" $(( x + z )) "$face" "${txt:z}"
+            fi
+            [ -n "$shd" ] && put "$row" $(( x + len )) "$shd" "${txt:len-1}"
+        done
     done
 }
 
@@ -1283,6 +1524,7 @@ build_rainbow() { # ybase
     done
     RB=$OUT
     OUT=$save
+    flatten_raster RB        # ~80 one-cell segments a row -> one per row
 }
 
 scene_ok_rainbow() {
@@ -3655,6 +3897,7 @@ build_village() { # ground
     done
     VILLAGE=$OUT
     OUT=$save
+    flatten_raster VILLAGE
 }
 
 scene_ok_village() {
@@ -4093,19 +4336,25 @@ scene_ok_window() {
     fi
     bgtable_paint
 
-    # the lamp behind us, washing the wall to one side of the window
-    tile_of "░" $(( W / 4 + 4 ))
-    for (( r=1; r<=H-1; r++ )); do
-        g=$(( 1000 - (r - 1) * 700 / (H > 2 ? H - 2 : 1) ))
-        (( g < 120 )) && g=120
-        bgtable_sty $(( 120 + 90*g/1000 )) $(( 92 + 66*g/1000 )) \
-                    $(( 60 + 40*g/1000 )) "$r"
-        put "$r" 1 "$STY" "${TILE:0:$(( r / 3 + 2 ))}"
-    done
-
-    [ "$WINDOW_KEY" = "$H$W" ] ||
-        { build_window "$py1" "$py2" "$px1" "$px2" "$sill" "$sk"
-          WINDOW_KEY="$H$W"; }
+    if [ "$WINDOW_KEY" != "$H$W" ]; then
+        # the lamp behind us, washing the wall to one side of the window. It
+        # never moves, so it is baked into the window raster underneath the
+        # frame, and the pair is flattened to one segment a row
+        local save=$OUT; OUT=""
+        tile_of "░" $(( W / 4 + 4 ))
+        for (( r=1; r<=H-1; r++ )); do
+            g=$(( 1000 - (r - 1) * 700 / (H > 2 ? H - 2 : 1) ))
+            (( g < 120 )) && g=120
+            bgtable_sty $(( 120 + 90*g/1000 )) $(( 92 + 66*g/1000 )) \
+                        $(( 60 + 40*g/1000 )) "$r"
+            put "$r" 1 "$STY" "${TILE:0:$(( r / 3 + 2 ))}"
+        done
+        local lamp=$OUT; OUT=$save
+        build_window "$py1" "$py2" "$px1" "$px2" "$sill" "$sk"
+        WINDOW=$lamp$WINDOW
+        flatten_raster WINDOW
+        WINDOW_KEY="$H$W"
+    fi
     OUT+=$WINDOW
     # from here on everything lands on the glass, so overlays resolve their
     # backdrop from the pane table (rows off the pane fall back to the room).
@@ -4230,42 +4479,122 @@ scene_ok_window() {
 
 # -------------------------------------------------------------- fail scene ---
 
-# The count line, the rule under it and the failing items are the same in every
-# fail variant; only the backdrop and banner differ. Reads the caller's BG_KIND,
-# so it picks up whichever backdrop the variant installed.
+# The failing items are shown the same way in every fail variant; only the
+# backdrop and banner differ. They sit on a dark card, a rounded box whose
+# fill is the scene's own backdrop pulled most of the way to near-black, so
+# the text stays readable over rain, lava or glitch bands while the scene
+# still tints through. The counts ride in the top border. Reads the caller's
+# BG_KIND, so it picks up whichever backdrop the variant installed.
+#   title line       ✗ cannot find value `kettle` in this scope
+#   location line      ↳ src/main.rs:42:9
+#   help line          ➜ help: consider importing …
+card_sty() { # fg r g b, row -> STY on the card fill for that row
+    bg_at "$4"
+    sty "$1" "$2" "$3" $(( BGR * 22 / 100 + 10 )) $(( BGG * 22 / 100 + 7 )) \
+        $(( BGB * 22 / 100 + 9 ))
+}
+
 fail_details() { # top_row
-    local top=$1 head bar i n=0 line row max
+    local top=$1 head i n=0 line row max cw cx inner kind txt more=0 len tl body
+    local -a kinds texts
+    head=""
+    (( ERRORS > 0 )) && { head="$ERRORS error"; (( ERRORS == 1 )) || head+=s; }
     if (( TEST_FAILS > 0 )); then
-        head="$ERRORS error(s) · $TEST_FAILS test failure(s)"
-    else
-        head="$ERRORS error(s)"
+        [ -n "$head" ] && head+=" · "
+        head+="$TEST_FAILS failing test"; (( TEST_FAILS == 1 )) || head+=s
     fi
-    center ${#head}
-    sty_row 255 190 190 "$top"
-    put "$top" "$COL" "$STY" "$head"
-    bar=$(( W * 2 / 3 ))
-    center "$bar"
-    sty_row 150 40 40 $(( top + 1 ))
-    put $(( top + 1 )) "$COL" "$STY" "${DASHES:0:bar}"
+    [ -n "$head" ] || head="command failed"
+
+    # rows: top border, items, maybe a "more" line, bottom border
     max=$(( H - top - 3 ))
     (( max > 12 )) && max=12
+    (( max < 0 )) && max=0
+    (( ${#ITEMS[@]} > max )) && { more=1; max=$(( max - 1 )); }
+
+    # classify and measure first, so the card hugs its longest line
+    len=$(( ${#head} + 6 ))
     for (( i=0; i<${#ITEMS[@]} && n<max; i++ )); do
         line=${ITEMS[$i]}
-        (( ${#line} > W-8 )) && line="${line:0:W-11}..."
-        row=$(( top + 2 + n ))
-        case "$line" in
-            --\>*) sty_row 235 170 170 "$row"; put "$row" 5 "$STY" "  $line" ;;
-            help*) sty_row 170 225 190 "$row"; put "$row" 5 "$STY" "  $line" ;;
-            *)     sty_row 255 235 235 "$row"; put "$row" 5 $'\033[1m'"$STY" "$line" ;;
+        txt=${line#"${line%%[! ]*}"}             # strip leading blanks
+        case "$txt" in
+            --\>*)  kind=loc;  txt=${txt#-->}; txt=${txt#"${txt%%[! ]*}"} ;;
+            help*)  kind=help ;;
+            *)      if [ "$txt" != "$line" ]; then kind=loc; else kind=title; fi ;;
         esac
-        n=$((n+1))
+        kinds[n]=$kind; texts[n]=$txt
+        if [ "$kind" = title ]; then tl=$(( ${#txt} + 2 )); else tl=$(( ${#txt} + 4 )); fi
+        (( tl > len )) && len=$tl
+        n=$(( n + 1 ))
     done
-    (( ${#ITEMS[@]} > n )) && {
-        row=$(( top + 2 + n ))
-        sty_row 200 130 130 "$row"
-        put "$row" 5 "$STY" "… $(( ${#ITEMS[@]} - n )) more (press l for full output)"
+    (( more )) && (( len < 40 )) && len=40
+    cw=$(( len + 4 ))                            # │ + pad, pad + │
+    (( cw < 44 )) && cw=44
+    (( cw > W - 4 )) && cw=$(( W - 4 ))
+    (( cw < 12 )) && return 0
+    inner=$(( cw - 4 ))
+    cx=$(( (W - cw) / 2 + 1 ))
+
+    # every card row is one atomic segment (see put_atom), built with real
+    # escapes and converted once per row by split and join
+    local bs ts gs ms vis pad
+    row=$top
+    (( row > H-1 )) && return 0
+    card_sty 120 52 60 "$row"; bs=${STY}
+    card_sty 255 120 120 "$row"; ts=${STY}
+    txt=" ✗ ${head} "
+    (( ${#txt} > cw - 4 )) && txt=${txt:0:cw-4}
+    card_atom "$row" "$cx" "$cw" \
+        "${bs}╭─${ts}"$'\033[1m'"${txt}"$'\033[22m'"${bs}${DASHES:0:cw-3-${#txt}}╮"
+
+    for (( i=0; i<n; i++ )); do
+        row=$(( top + 1 + i ))
+        (( row > H-2 )) && break
+        card_sty 120 52 60 "$row"; bs=${STY}
+        kind=${kinds[i]}; txt=${texts[i]}
+        case $kind in
+            title) (( ${#txt} > inner - 2 )) && txt="${txt:0:inner-3}…"
+                   card_sty 255 96 104 "$row"; gs=${STY}
+                   card_sty 255 236 236 "$row"; ms=${STY}
+                   vis=$(( 4 + ${#txt} ))
+                   body="${bs}│ ${gs}✗ ${ms}"$'\033[1m'"${txt}"$'\033[22m' ;;
+            loc)   (( ${#txt} > inner - 4 )) && txt="${txt:0:inner-5}…"
+                   card_sty 150 110 120 "$row"; gs=${STY}
+                   card_sty 214 186 192 "$row"; ms=${STY}
+                   vis=$(( 6 + ${#txt} ))
+                   body="${bs}│   ${gs}↳ ${ms}${txt}" ;;
+            *)     (( ${#txt} > inner - 4 )) && txt="${txt:0:inner-5}…"
+                   card_sty 120 210 160 "$row"; gs=${STY}
+                   card_sty 176 228 196 "$row"; ms=${STY}
+                   vis=$(( 6 + ${#txt} ))
+                   body="${bs}│   ${gs}➜ ${ms}${txt}" ;;
+        esac
+        pad=$(( cw - 1 - vis )); (( pad < 0 )) && pad=0
+        card_atom "$row" "$cx" "$cw" "${body}${SPACES:0:pad}${bs}│"
+    done
+    row=$(( top + 1 + n ))
+    if (( more )) && (( row <= H-2 )); then
+        card_sty 120 52 60 "$row"; bs=${STY}
+        card_sty 190 140 146 "$row"; ms=${STY}
+        txt="… $(( ${#ITEMS[@]} - n )) more  (press l for the full output)"
+        txt=${txt:0:inner-2}
+        pad=$(( cw - 5 - ${#txt} )); (( pad < 0 )) && pad=0
+        card_atom "$row" "$cx" "$cw" "${bs}│   ${ms}${txt}${SPACES:0:pad}${bs}│"
+        row=$(( row + 1 ))
+    fi
+    (( row <= H-1 )) && {
+        card_sty 120 52 60 "$row"
+        card_atom "$row" "$cx" "$cw" "${STY}╰${DASHES:0:cw-2}╯"
     }
     return 0
+}
+
+# card_atom row col width text-with-escapes
+card_atom() {
+    local IFS=$'\033' body=$4
+    local -a pc
+    set -f; pc=($body); set +f
+    IFS=$'\036'
+    put_atom "$1" "$2" "$3" "${pc[*]}"
 }
 
 # The pulse only ever takes 60 discrete levels, so the whole backdrop for a
@@ -4934,6 +5263,7 @@ build_shards() {
     put "$iy" $(( ix - 1 )) "$STY" "╳╳╳"
     SHARD=$OUT
     OUT=$save
+    flatten_raster SHARD
 }
 
 scene_fail_shatter() {
@@ -5606,6 +5936,7 @@ build_loom() {
     done
     LOOM=$OUT
     OUT=$save
+    flatten_raster LOOM
 }
 
 scene_fail_wires() {
@@ -6124,6 +6455,7 @@ build_wreck() { # rr
     }
     WRECK=$OUT
     OUT=$save
+    flatten_raster WRECK
 }
 
 scene_fail_derail() {
@@ -6889,6 +7221,7 @@ build_damp() {
     done
     DAMP=$OUT
     OUT=$save
+    flatten_raster DAMP
 }
 
 scene_fail_rot() {
@@ -6981,6 +7314,784 @@ scene_fail_rot() {
     fail_details "$top"
 }
 
+# ======================================================= holiday scenes ======
+#
+# Seasonal variants, only in rotation when the script is started with
+# --holiday (all of them) or --holiday=christmas / --holiday=hanukkah. They
+# follow the same rules as the regular scenes: a cached backdrop table, static
+# parts rasterized once per window size, and only what moves drawn per frame.
+#
+#   christmas  pass: decorated tree · sleigh over the rooftops · snowman
+#              fail: shorting fairy lights · melting snowman
+#   hanukkah   pass: menorah lit night by night, with a dreidel spinning
+#              fail: a draft blowing the candles out
+
+# --- shared pieces ---------------------------------------------------------
+
+# snow in three depth layers (near flakes bigger and faster), as the village
+hol_snow() { # frame count
+    local f=$1 i n x y
+    for (( i=0; i<$2; i++ )); do
+        n=$(( i % 3 ))
+        y=$(( 1 + (f * (2 + n) / 4 + i * 5 + i/3) % (H - 1) ))
+        x=$(( 1 + (i * 31 + i*i*11 + f / 2) % W
+                + (${SIN[$(( (f*2 + i*9) % 60 ))]} - 500) / 250 ))
+        (( x < 1 || x > W )) && continue
+        bgtable_sty $(( 214 + n*14 )) $(( 226 + n*10 )) 255 "$y"
+        case $n in
+            0) put "$y" "$x" "$STY" "·" ;;
+            1) put "$y" "$x" "$STY" "•" ;;
+            *) put "$y" "$x" "$STY" "❄" ;;
+        esac
+    done
+}
+
+hol_stars() { # frame count lowest_row
+    local f=$1 i x y lum span=$(( $3 > 1 ? $3 : 1 ))
+    for (( i=0; i<$2; i++ )); do
+        y=$(( 1 + (i * 7 + i / 3) % span ))
+        x=$(( 1 + (i * 43 + i*i*7) % W ))
+        lum=$(( 130 + ${SIN[$(( (f + i*19) % 60 ))]} * 110 / 1000 ))
+        bgtable_sty "$lum" "$lum" $(( lum + 20 > 255 ? 255 : lum + 20 )) "$y"
+        put "$y" "$x" "$STY" "·"
+    done
+}
+
+# vertical gradient into the backdrop table: rows a..b from rgb1 to rgb2
+hol_grad() { # a b r1 g1 b1 r2 g2 b2
+    local r t span=$(( $2 - $1 ))
+    (( span < 1 )) && span=1
+    for (( r=$1; r<=$2; r++ )); do
+        t=$(( (r - $1) * 1000 / span ))
+        bgtable_row "$r" $(( $3 + ($6 - $3) * t / 1000 )) \
+                         $(( $4 + ($7 - $4) * t / 1000 )) \
+                         $(( $5 + ($8 - $5) * t / 1000 ))
+    done
+}
+
+# the pass banner and its one-line caption, with the small-terminal fallback
+hol_ok_banner() { # top r g b sr sg sb caption cr cg cb
+    local top=$1 msg
+    (( top < 1 )) && top=1
+    if (( H >= 20 && W >= 60 )); then
+        draw_big "$top" BANNER_OK "$2" "$3" "$4" "$5" "$6" "$7"
+        top=$(( top + 6 ))
+    else
+        msg="✓  ALL GOOD"
+        center ${#msg}
+        sty_row "$2" "$3" "$4" "$top"
+        put "$top" "$COL" $'\033[1m'"$STY" "$msg"
+        top=$(( top + 1 ))
+    fi
+    msg=$8
+    center ${#msg}
+    sty_row "$9" "${10}" "${11}" "$top"
+    put "$top" "$COL" "$STY" "$msg"
+}
+
+hol_fail_banner() { # r g b sr sg sb [top]
+    local top msg
+    if (( H >= 16 && W >= 70 )); then
+        top=${7:-$(( H/2 - 7 ))}
+        (( top < 1 )) && top=1
+        draw_big "$top" BANNER_FAIL "$1" "$2" "$3" "$4" "$5" "$6"
+        top=$(( top + 6 ))
+    else
+        top=2
+        msg="✗  BUILD FAILED"
+        center ${#msg}
+        sty_row "$1" "$2" "$3" "$top"
+        put "$top" "$COL" $'\033[1m'"$STY" "$msg"
+        top=$(( top + 2 ))
+    fi
+    fail_details "$top"
+}
+
+# a wrapped present, two rows, with its ribbon and bow
+hol_present() { # bottom_row x width r g b
+    local y=$1 x=$2 w=$3 m=$(( $3 / 2 ))
+    (( y - 2 < 1 || y > H-1 )) && return
+    bgtable_sty "$4" "$5" "$6" "$y"
+    put "$y" "$x" "$STY" "${TILE_BLOCK:0:w}"
+    bgtable_sty "$4" "$5" "$6" $(( y - 1 ))
+    put $(( y - 1 )) "$x" "$STY" "${TILE_LOW:0:w}"
+    bgtable_sty 250 214 96 "$y";             put "$y" $(( x + m )) "$STY" "█"
+    bgtable_sty 250 214 96 $(( y - 1 ));     put $(( y - 1 )) $(( x + m )) "$STY" "▄"
+    bgtable_sty 255 226 120 $(( y - 2 ));    put $(( y - 2 )) $(( x + m - 1 )) "$STY" "▗▀▖"
+}
+TILE_BLOCK="████████████████"
+TILE_LOW="▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"
+
+# --- christmas, pass: the tree ---------------------------------------------
+
+# A tiered pine on a snowfield at night, hung with a garland of bulbs that
+# chase through red, gold, blue and green, a star on top that breathes and
+# throws sparkles, and presents round the trunk. The tree is rasterized once
+# per size; the bulbs, star and snow are the only per-frame writes.
+XTREE=""; XTREE_KEY=""; XLIGHT=(); XT_R=(); XT_G=(); XT_B=(); XTREE_TIP=0; XTREE_CX=0
+XBULB_R=(236 255 90 70);  XBULB_G=(60 200 160 210);  XBULB_B=(64 70 255 110)
+
+build_xtree() { # ground_row cx height
+    local gr=$1 cx=$2 th=$3 k r hw tier kk g c save=$OUT top
+    OUT=""; XLIGHT=(); XT_R=(); XT_G=(); XT_B=()
+    top=$(( gr - th ))
+    XTREE_TIP=$top; XTREE_CX=$cx
+    for (( k=0; k<th; k++ )); do
+        r=$(( top + k ))
+        (( r < 1 )) && continue
+        tier=$(( k / 4 )); kk=$(( k % 4 ))
+        hw=$(( kk * 2 + tier * 2 ))
+        (( k == 0 )) && hw=0
+        # each tier is lighter at its crown and darker where it overhangs
+        g=$(( 128 - kk * 14 - tier * 6 ))
+        XT_R[$r]=$(( g / 5 )); XT_G[$r]=$g; XT_B[$r]=$(( g / 3 ))
+        if (( k == 0 )); then
+            bgtable_sty "${XT_R[$r]}" "$g" "${XT_B[$r]}" "$r"
+            put "$r" "$cx" "$STY" "▲"
+            continue
+        fi
+        sty "${XT_R[$r]}" "$g" "${XT_B[$r]}" "${XT_R[$r]}" "$g" "${XT_B[$r]}"
+        put "$r" $(( cx - hw )) "$STY" "${SPACES:0:hw*2+1}"
+        # snow resting on the tips of each tier's crown row
+        if (( kk == 0 )); then
+            sty 236 244 252 "${XT_R[$r]}" "$g" "${XT_B[$r]}"
+            put "$r" $(( cx - hw )) "$STY" "▀"; put "$r" $(( cx + hw )) "$STY" "▀"
+        fi
+        # a garland swinging across each tier: bulb slots on a diagonal
+        for (( c=-hw+1; c<hw; c++ )); do
+            (( (c + k * 3 + tier) % 5 == 0 )) && XLIGHT[${#XLIGHT[@]}]="$r:$(( cx + c ))"
+        done
+    done
+    # the trunk, on the snow
+    for (( r=gr; r<=gr+1 && r<=H-1; r++ )); do
+        bgtable_sty 96 62 36 "$r"
+        put "$r" $(( cx - 1 )) "$STY" "███"
+    done
+    XTREE=$OUT
+    OUT=$save
+    flatten_raster XTREE
+}
+
+scene_ok_xmas_tree() {
+    local f=$1 gr th cx i k r c lv ci top tw
+    gr=$(( H * 80 / 100 ))
+    (( gr < 8 )) && gr=8
+    (( gr > H-3 )) && gr=$(( H - 3 ))
+    BG_KIND=4
+    if [ "$BG_KEY" != "xtree$H" ]; then
+        bgtable_reset
+        hol_grad 1 $(( gr - 1 )) 10 14 38  36 40 82
+        hol_grad "$gr" $(( H - 1 )) 206 216 236  150 166 200
+        BG_KEY="xtree$H"; XTREE_KEY=""
+    fi
+    bgtable_paint
+    hol_stars "$f" 30 $(( gr / 2 ))
+
+    th=$(( gr - 3 )); (( th > 17 )) && th=17; (( th < 5 )) && th=5
+    tw=$(( (th - 1) / 4 * 2 + 7 ))                  # half the widest tier
+    cx=$(( W / 6 + 4 )); (( cx < tw + 2 )) && cx=$(( tw + 2 ))
+    [ "$XTREE_KEY" = "$H:$W" ] || { build_xtree "$gr" "$cx" "$th"; XTREE_KEY="$H:$W"; }
+    OUT+=$XTREE
+
+    # bulbs chase along the garland; every so often one flares
+    k=${#XLIGHT[@]}
+    for (( i=0; i<k; i++ )); do
+        r=${XLIGHT[$i]%%:*}; c=${XLIGHT[$i]#*:}
+        ci=$(( (i + f / 4) % 4 ))
+        lv=${SIN[$(( (f * 3 + i * 17) % 60 ))]}
+        sty $(( XBULB_R[ci] * (700 + lv * 3 / 10) / 1000 )) \
+            $(( XBULB_G[ci] * (700 + lv * 3 / 10) / 1000 )) \
+            $(( XBULB_B[ci] * (700 + lv * 3 / 10) / 1000 )) \
+            "${XT_R[$r]}" "${XT_G[$r]}" "${XT_B[$r]}"
+        put "$r" "$c" "$STY" "●"
+    done
+
+    # the star, breathing, with sparkles that blink round it
+    r=$(( XTREE_TIP - 1 ))
+    if (( r >= 1 )); then
+        lv=${SIN[$(( (f * 2) % 60 ))]}
+        bgtable_sty 255 $(( 200 + lv * 50 / 1000 )) $(( 60 + lv * 120 / 1000 )) "$r"
+        put "$r" "$cx" $'\033[1m'"$STY" "★"
+        if (( (f / 3) % 4 == 0 )); then
+            bgtable_sty 255 240 190 "$r";  put "$r" $(( cx - 2 )) "$STY" "✦"
+            put "$r" $(( cx + 2 )) "$STY" "✦"
+        elif (( (f / 3) % 4 == 2 && r > 1 )); then
+            bgtable_sty 255 240 190 $(( r - 1 )); put $(( r - 1 )) "$cx" "$STY" "·"
+        fi
+    fi
+
+    # presents round the trunk, on the snow line
+    r=$(( gr + 1 ))
+    if (( r <= H - 1 )); then
+        hol_present "$r" $(( cx - 10 )) 6 196 44 52
+        hol_present "$r" $(( cx + 4 )) 5 54 120 200
+        hol_present "$r" $(( cx + 10 )) 4 60 150 90
+    fi
+
+    hol_snow "$f" 46
+    top=$(( gr / 2 - 5 ))
+    hol_ok_banner "$top" 255 250 240  120 30 40 \
+        "all wrapped up · nothing left to fix" 240 214 200
+}
+
+# --- christmas, pass: the sleigh -------------------------------------------
+
+# Night over a snowed-in town: a big moon, rooftops with lit windows and
+# chimney smoke, and the sleigh crossing on a long arc with its team, the lead
+# deer's nose blinking red and a trail of sparkle falling off the runners.
+XTOWN=""; XTOWN_KEY=""; XCHIM=()
+
+build_xtown() { # skyline_row
+    local sk=$1 i x w h top r save=$OUT lum
+    OUT=""; XCHIM=()
+    # moon, upper right, with a soft halo row either side
+    local mx=$(( W - W / 6 )) my=3 moon=("▄█████▄" "███████" "▀█████▀")
+    for i in 0 1 2; do
+        r=$(( my + i ))
+        (( r >= sk )) && break
+        bgtable_sty 248 242 214 "$r"
+        put "$r" $(( mx - 3 )) "$STY" "${moon[$i]}"
+    done
+    sty 214 206 180 248 242 214; put $(( my + 1 )) $(( mx - 1 )) "$STY" "▘"
+    put "$my" $(( mx + 1 )) "$STY" "▗"; put $(( my + 1 )) $(( mx + 2 )) "$STY" "▝"
+    # houses: heights wobble, roofs carry snow, each has a chimney
+    x=1; i=0
+    while (( x <= W )); do
+        w=$(( 7 + (i * 5) % 6 )); h=$(( 2 + (i * 3) % 3 ))
+        top=$(( sk - h ))
+        for (( r=top; r<=H-1; r++ )); do
+            (( r < 1 )) && continue
+            lum=$(( 34 + (i % 3) * 6 ))
+            bgtable_sty "$lum" $(( lum - 6 )) $(( lum + 8 )) "$r"
+            put "$r" "$x" "$STY" "${TILE_BLOCK:0:w}"
+        done
+        # a snow-laden gable: a wide eave row, then the ridge
+        bgtable_sty 236 242 252 $(( top - 1 ))
+        put $(( top - 1 )) $(( x - 1 )) "$STY" "▟${TILE_BLOCK:0:w}▙"
+        bgtable_sty 226 234 248 $(( top - 2 ))
+        put $(( top - 2 )) $(( x + 1 )) "$STY" "▗${TILE_LOW:0:w-4}▖"
+        # windows: a lit pair on the first floor, some dark
+        for (( r=top+1; r<=sk && r<=H-2; r+=2 )); do
+            if (( (i + r) % 3 )); then bgtable_sty 255 206 120 "$r"
+            else                       bgtable_sty 70 64 80 "$r"; fi
+            put "$r" $(( x + 1 )) "$STY" "▪"
+            (( w > 7 )) && put "$r" $(( x + w - 3 )) "$STY" "▪"
+        done
+        (( top - 3 >= 1 )) && {
+            bgtable_sty 92 64 60 $(( top - 3 ))
+            put $(( top - 3 )) $(( x + w - 3 )) "$STY" "▐▌"
+            XCHIM[${#XCHIM[@]}]="$(( top - 4 )):$(( x + w - 3 ))"
+        }
+        x=$(( x + w + 3 + (i % 2) * 2 )); i=$(( i + 1 ))
+    done
+    # a strip of fresh snow along the street
+    tile_of "▀" $(( W + 1 ))
+    bgtable_sty 220 228 244 "$(( H - 1 ))"; put $(( H - 1 )) 1 "$STY" "${TILE:0:W}"
+    XTOWN=$OUT
+    OUT=$save
+    flatten_raster XTOWN
+}
+
+scene_ok_xmas_sleigh() {
+    local f=$1 sk x y i n r g span leg top
+    sk=$(( H * 78 / 100 ))
+    (( sk < 8 )) && sk=8
+    (( sk > H-2 )) && sk=$(( H - 2 ))
+    BG_KIND=4
+    if [ "$BG_KEY" != "xsl$H" ]; then
+        bgtable_reset
+        hol_grad 1 $(( H - 1 )) 8 10 30  40 34 74
+        BG_KEY="xsl$H"; XTOWN_KEY=""
+    fi
+    bgtable_paint
+    hol_stars "$f" 34 $(( sk - 6 ))
+    [ "$XTOWN_KEY" = "$H:$W" ] || { build_xtown "$sk"; XTOWN_KEY="$H:$W"; }
+    OUT+=$XTOWN
+
+    # smoke off the chimneys
+    for (( i=0; i<${#XCHIM[@]}; i++ )); do
+        r=${XCHIM[$i]%%:*}; x=${XCHIM[$i]#*:}
+        for (( n=0; n<3; n++ )); do
+            (( r - n < 1 )) && break
+            g=$(( 120 - n * 26 ))
+            bgtable_sty "$g" "$g" $(( g + 16 )) $(( r - n ))
+            put $(( r - n )) $(( x + n + (${SIN[$(( (f*2 + i*13 + n*9) % 60 ))]} - 500) / 400 )) \
+                "$STY" "░"
+        done
+    done
+
+    # the team: sleigh at x, reins, then two deer; y rides a slow arc
+    span=$(( W + 70 ))
+    x=$(( (f * 7 / 10 + 20) % span - 40 ))   # enters a few seconds in
+    y=$(( sk * 22 / 100 + 2 + (${SIN[$(( (x + 40) * 30 / span % 60 ))]} - 500) / 260 ))
+    (( y < 3 )) && y=3
+    leg=$(( (f / 2) % 2 ))
+    # sparkle shaken off the runners, fading behind
+    for (( n=1; n<=7; n++ )); do
+        r=$(( y + 2 + (n + f / 3) % 2 ))
+        g=$(( 255 - n * 22 ))
+        bgtable_sty "$g" $(( g - 30 )) $(( 110 - n * 8 )) "$r"
+        (( (n + f) % 2 )) && put "$r" $(( x - n * 3 )) "$STY" "✦" ||
+                             put "$r" $(( x - n * 3 )) "$STY" "·"
+    done
+    # santa: hat, face, red coat, and the sack behind him
+    bgtable_sty 220 36 44 $(( y - 2 )); put $(( y - 2 )) $(( x + 3 )) "$STY" "▲"
+    bgtable_sty 244 206 180 $(( y - 1 )); put $(( y - 1 )) $(( x + 3 )) "$STY" "●"
+    bgtable_sty 220 36 44 "$y";          put "$y" $(( x + 2 )) "$STY" "▟█▙"
+    bgtable_sty 120 90 60 "$y";          put "$y" "$x" "$STY" "▟▙"
+    # the sleigh body and its gold runners
+    bgtable_sty 186 30 40 $(( y + 1 ));  put $(( y + 1 )) "$x" "$STY" "▜█████▛"
+    bgtable_sty 236 196 90 $(( y + 2 )); put $(( y + 2 )) "$x" "$STY" "╰─────╯"
+    # reins
+    bgtable_sty 200 170 120 "$y";        put "$y" $(( x + 7 )) "$STY" "──────────"
+    for n in 0 1; do
+        local dx=$(( x + 9 + n * 7 ))
+        bgtable_sty 210 170 120 $(( y - 1 )); put $(( y - 1 )) $(( dx + 3 )) "$STY" "ϒ"
+        bgtable_sty 150 98 58 "$y";           put "$y" "$dx" "$STY" "▄██▀"
+        bgtable_sty 120 80 48 $(( y + 1 ))
+        if (( (leg + n) % 2 )); then put $(( y + 1 )) "$dx" "$STY" "╱ ╲"
+        else                          put $(( y + 1 )) "$dx" "$STY" "╲ ╱"; fi
+    done
+    # the lead deer's nose
+    if (( (f / 4) % 2 )); then bgtable_sty 255 60 60 "$y"
+    else                       bgtable_sty 150 40 40 "$y"; fi
+    put "$y" $(( x + 20 )) "$STY" "●"
+
+    hol_snow "$f" 30
+    top=$(( sk / 2 - 2 ))
+    hol_ok_banner "$top" 250 248 255  70 40 110 \
+        "home for the holidays · all green" 214 206 240
+}
+
+# --- christmas, pass: the snowman ------------------------------------------
+
+# Late afternoon in a pine wood: a pink-to-gold winter sky, snow-capped pines
+# rasterized once, and a snowman with a top hat waving one twig arm while his
+# scarf flaps in the wind.
+XPINE=""; XPINE_KEY=""
+
+hol_pine() { # base_row cx height shade
+    local b=$1 cx=$2 h=$3 s=$4 k r hw
+    for (( k=0; k<h; k++ )); do
+        r=$(( b - h + k ))
+        (( r < 1 || r > H-1 )) && continue
+        hw=$(( k * 2 / 3 + (k % 2) ))
+        bgtable_sty $(( 20 + s )) $(( 70 + s )) $(( 54 + s )) "$r"
+        put "$r" $(( cx - hw )) "$STY" "${TILE_BLOCK:0:hw*2+1}"
+        (( k % 2 == 0 )) && {
+            bgtable_sty 240 244 252 "$r"
+            put "$r" $(( cx - hw )) "$STY" "▀"; put "$r" $(( cx + hw )) "$STY" "▀"
+        }
+    done
+    bgtable_sty 74 50 36 "$b"; put "$b" "$cx" "$STY" "█"
+}
+
+scene_ok_xmas_snowman() {
+    local f=$1 gr x y r i wave top s sm
+    gr=$(( H * 74 / 100 ))
+    (( gr < 10 )) && gr=10
+    (( gr > H-2 )) && gr=$(( H - 2 ))
+    BG_KIND=4
+    if [ "$BG_KEY" != "xsm$H" ]; then
+        bgtable_reset
+        hol_grad 1 $(( gr - 1 )) 88 110 170  248 196 170
+        hol_grad "$gr" $(( H - 1 )) 244 240 246  196 204 226
+        BG_KEY="xsm$H"; XPINE_KEY=""
+    fi
+    bgtable_paint
+    if [ "$XPINE_KEY" != "$H:$W" ]; then
+        local save=$OUT; OUT=""
+        for (( i=0; i<9; i++ )); do
+            hol_pine "$gr" $(( 3 + i * (W / 8) + (i * 7) % 5 )) $(( 5 + (i * 5) % 6 )) $(( (i % 3) * 10 ))
+        done
+        XPINE=$OUT; OUT=$save; XPINE_KEY="$H:$W"
+        flatten_raster XPINE
+    fi
+    OUT+=$XPINE
+
+    # the snowman, standing on the snow line
+    x=$(( W - W / 4 )); y=$(( gr + 1 ))         # x: his centre column
+    (( y > H - 1 )) && y=$(( H - 1 ))
+    sm=(" ▟█████▙ " "█████████" " ▜█████▛ ")   # base, bottom up
+    for i in 0 1 2; do
+        r=$(( y - i ))
+        bgtable_sty 248 250 255 "$r"; put "$r" $(( x - 4 )) "$STY" "${sm[$i]}"
+    done
+    r=$(( y - 3 ))
+    bgtable_sty 248 250 255 "$r"; put "$r" $(( x - 3 )) "$STY" "▟█████▙"
+    bgtable_sty 248 250 255 $(( r - 1 )); put $(( r - 1 )) $(( x - 2 )) "$STY" "▟███▙"
+    sty 40 40 48 248 250 255; put "$r" "$x" "$STY" "●"; put $(( r - 1 )) "$x" "$STY" "●"
+    # scarf, its tail flapping
+    r=$(( y - 5 ))
+    bgtable_sty 200 40 50 "$r"; put "$r" $(( x - 3 )) "$STY" "▀▀▀▀▀▀▀"
+    if (( (f / 3) % 2 )); then put $(( r + 1 )) $(( x + 3 )) "$STY" "▚"
+    else                        put $(( r + 1 )) $(( x + 3 )) "$STY" "▞"; fi
+    # head: eyes, a carrot nose, a little smile
+    r=$(( y - 6 ))
+    bgtable_sty 248 250 255 "$r"; put "$r" $(( x - 2 )) "$STY" "█████"
+    r=$(( y - 7 ))
+    bgtable_sty 248 250 255 "$r"; put "$r" $(( x - 2 )) "$STY" "▟███▙"
+    sty 30 30 36 248 250 255; put "$r" $(( x - 1 )) "$STY" "•"; put "$r" $(( x + 1 )) "$STY" "•"
+    sty 255 130 40 248 250 255; put $(( y - 6 )) "$x" "$STY" "▸"
+    # top hat
+    bgtable_sty 30 28 36 $(( y - 8 )); put $(( y - 8 )) $(( x - 3 )) "$STY" "▄▄███▄▄"
+    bgtable_sty 30 28 36 $(( y - 9 )); put $(( y - 9 )) $(( x - 1 )) "$STY" "▄▄▄"
+    # arms: the left one rests, the right one waves
+    bgtable_sty 110 74 44 $(( y - 3 )); put $(( y - 3 )) $(( x - 6 )) "$STY" "─╲"
+    wave=$(( (f / 4) % 4 ))
+    case $wave in
+        0|2) bgtable_sty 110 74 44 $(( y - 4 )); put $(( y - 4 )) $(( x + 4 )) "$STY" "╱"
+             bgtable_sty 110 74 44 $(( y - 5 )); put $(( y - 5 )) $(( x + 5 )) "$STY" "╱ψ" ;;
+        1)   bgtable_sty 110 74 44 $(( y - 4 )); put $(( y - 4 )) $(( x + 4 )) "$STY" "╱"
+             bgtable_sty 110 74 44 $(( y - 5 )); put $(( y - 5 )) $(( x + 5 )) "$STY" "│ψ" ;;
+        *)   bgtable_sty 110 74 44 $(( y - 4 )); put $(( y - 4 )) $(( x + 4 )) "$STY" "──ψ" ;;
+    esac
+
+    hol_snow "$f" 34
+    top=$(( gr / 2 - 5 ))
+    hol_ok_banner "$top" 255 255 255  150 90 110 \
+        "built to last · all green" 110 60 80
+}
+
+# --- christmas, fail: shorting lights --------------------------------------
+
+# Two strands of fairy lights sag across a dark room. Some bulbs are dead,
+# the rest chase; every few seconds a fault runs down a strand and blacks it
+# out bulb by bulb, the socket at the front throws sparks, and it sputters
+# back. Each strand's wire is a few horizontal runs (one per row it passes
+# through), not a write per column.
+XWIRE=""; XWIRE_KEY=""; XBULB=()
+
+build_xwire() {
+    local s y0 sag c y py run start save=$OUT
+    OUT=""; XBULB=()
+    for s in 0 1 2; do
+        case $s in
+            0) y0=2; sag=$(( H / 6 )) ;;
+            1) y0=3; sag=$(( H / 9 )) ;;
+            *) y0=$(( H - 6 )); sag=3 ;;
+        esac
+        py=-1; start=1
+        for (( c=1; c<=W+1; c++ )); do
+            # parabola, highest at the edges, plus a lazy wobble
+            y=$(( y0 + sag * 4 * (c - 1) * (W - c + 1) / (W * W)
+                  + (${SIN[$(( (c * 3 + s * 20) % 60 ))]} - 500) / 700 ))
+            (( c > W )) && y=-2
+            if (( y != py )); then
+                if (( py > 0 && py < H )); then
+                    bgtable_sty 46 64 40 "$py"
+                    put "$py" "$start" "$STY" "${DASHES:0:c-start}"
+                fi
+                py=$y; start=$c
+            fi
+            # a bulb hangs every 5 columns
+            (( c <= W && c % 5 == s + 1 && y + 1 < H )) && XBULB[${#XBULB[@]}]="$(( y + 1 )):$c:$s"
+        done
+    done
+    XWIRE=$OUT
+    OUT=$save
+    flatten_raster XWIRE
+}
+
+scene_fail_xmas_lights() {
+    local f=$1 i n r c s ci lv ph dead fault sx sy
+    BG_KIND=4
+    if [ "$BG_KEY" != "xlit$H" ]; then
+        bgtable_reset
+        hol_grad 1 $(( H - 1 )) 22 10 16  44 18 22
+        BG_KEY="xlit$H"; XWIRE_KEY=""
+    fi
+    bgtable_paint
+    [ "$XWIRE_KEY" = "$H:$W" ] || { build_xwire; XWIRE_KEY="$H:$W"; }
+    OUT+=$XWIRE
+
+    # the fault: every 60 frames it runs along strand (cycle % 3) for 24 frames
+    ph=$(( f % 60 )); s=$(( (f / 60) % 3 ))
+    fault=-1
+    (( ph < 24 )) && fault=$(( ph * (W + 10) / 16 ))   # column the dark has reached
+    n=${#XBULB[@]}
+    for (( i=0; i<n; i++ )); do
+        r=${XBULB[$i]%%:*}; c=${XBULB[$i]#*:}; c=${c%%:*}
+        dead=0
+        (( i % 7 == 3 )) && dead=1                          # never worked
+        if (( fault >= 0 )) && [ "${XBULB[$i]##*:}" = "$s" ] && (( c <= fault )); then
+            dead=1
+            # sputtering back near the end of the fault
+            (( ph > 18 && (i + f) % 3 == 0 )) && dead=0
+        fi
+        if (( dead )); then
+            bgtable_sty 70 60 64 "$r"; put "$r" "$c" "$STY" "○"
+        else
+            ci=$(( (i + f / 4) % 4 ))
+            lv=${SIN[$(( (f * 5 + i * 23) % 60 ))]}
+            bgtable_sty $(( XBULB_R[ci] * (600 + lv * 4 / 10) / 1000 )) \
+                        $(( XBULB_G[ci] * (600 + lv * 4 / 10) / 1000 )) \
+                        $(( XBULB_B[ci] * (600 + lv * 4 / 10) / 1000 )) "$r"
+            put "$r" "$c" "$STY" "●"
+        fi
+    done
+
+    # sparks off the bad socket at the start of the strand while it shorts
+    if (( fault >= 0 && ph < 10 )); then
+        sy=$(( s == 2 ? H - 5 : 3 )); sx=3
+        for (( i=0; i<6; i++ )); do
+            r=$(( sy + (i * 3 + ph) % 4 - 1 )); c=$(( sx + (i * 5 + ph * 2) % 9 ))
+            (( r < 1 || r > H-1 )) && continue
+            bgtable_sty 255 $(( 240 - i * 20 )) $(( 160 - i * 20 )) "$r"
+            (( i % 2 )) && put "$r" "$c" "$STY" "✶" || put "$r" "$c" "$STY" "·"
+        done
+    fi
+
+    hol_fail_banner 255 236 220  70 20 30
+}
+
+# --- christmas, fail: melting snowman --------------------------------------
+
+# A thaw: grey drizzle, slush on the ground, and a snowman who sinks and
+# slumps over ~12s while a puddle spreads under him. The carrot drops, the
+# hat slides off into the slush, drips run down; then the cycle starts over.
+scene_fail_xmas_melt() {
+    local f=$1 gr p m sink grow x y r i w body pw top
+    gr=$(( H * 86 / 100 ))
+    (( gr < 10 )) && gr=10
+    (( gr > H-2 )) && gr=$(( H - 2 ))
+    BG_KIND=4
+    if [ "$BG_KEY" != "xmlt$H" ]; then
+        bgtable_reset
+        hol_grad 1 $(( gr - 1 )) 50 54 64  92 92 100
+        hol_grad "$gr" $(( H - 1 )) 112 106 100  70 62 56
+        BG_KEY="xmlt$H"
+    fi
+    bgtable_paint
+
+    # drizzle
+    for (( i=0; i<60; i++ )); do
+        y=$(( 1 + (i * 7 + f * 2 + i / 5) % (gr - 1) ))
+        x=$(( 1 + (i * 37 + i*i*5) % W ))
+        bgtable_sty 140 150 170 "$y"; put "$y" "$x" "$STY" "╵"
+    done
+
+    p=$(( f % 160 )); m=$(( p * 1000 / 120 )); (( m > 1000 )) && m=1000
+    sink=$(( m * 6 / 1000 )); grow=$(( m * 3 / 1000 ))
+    x=11                                   # out at the left, clear of the card
+    # the snowman from the top down, clipped by the slush line as he sinks
+    local rows=("▟███▙" "█▪█▪█" "▜█▸█▛" "▀▀▀▀▀▀▀" "▟█████▙" "▟███████▙" "█████████" "▜███████▛")
+    local offs=(2 2 2 3 3 4 4 4)
+    for (( i=0; i<8; i++ )); do
+        r=$(( gr - 8 + i + sink ))
+        (( r >= gr || r < 1 )) && continue
+        body=${rows[$i]}
+        case $i in
+            1) (( m > 450 )) && body="█╥█╥█" ;;            # eyes drooping
+            2) (( m > 600 )) && body="▜███▛" ;;            # the nose has gone
+            3) bgtable_sty 180 50 56 "$r"
+               put "$r" $(( x - offs[i] - grow )) "$STY" "${body:0:3}${TILE_LOW:0:grow*2}${body:3}"
+               continue ;;
+        esac
+        w=${#body}
+        bgtable_sty 226 230 236 "$r"
+        if (( grow > 0 && i >= 4 )); then
+            put "$r" $(( x - offs[i] - grow )) "$STY" "${TILE_BLOCK:0:grow}$body${TILE_BLOCK:0:grow}"
+        else
+            put "$r" $(( x - offs[i] )) "$STY" "$body"
+        fi
+    done
+    # hat: on his head, then sliding off into the slush
+    if (( m < 500 )); then
+        r=$(( gr - 9 + sink ))
+        bgtable_sty 30 28 36 "$r"; put "$r" $(( x - 3 )) "$STY" "▄▄███▄▄"
+    else
+        bgtable_sty 30 28 36 "$gr"; put "$gr" $(( x + 8 )) "$STY" "▀███▀"
+    fi
+    # the carrot, fallen
+    (( m > 600 )) && { bgtable_sty 230 120 40 "$gr"; put "$gr" $(( x - 9 )) "$STY" "◂"; }
+    # puddle spreading over the slush
+    pw=$(( 11 + m * 16 / 1000 ))
+    r=$gr
+    tile_of "▂▁▂▂▁" $(( pw + 5 ))
+    bgtable_sty 120 140 170 "$r"; put "$r" $(( x - pw / 2 )) "$STY" "${TILE:0:pw}"
+    # drips running off him
+    for (( i=0; i<3; i++ )); do
+        r=$(( gr - 4 + sink + (f / 2 + i * 2) % 4 ))
+        (( r >= gr )) && continue
+        bgtable_sty 170 196 230 "$r"; put "$r" $(( x - 6 - grow + i * 6 )) "$STY" "╻"
+    done
+
+    hol_fail_banner 240 244 250  40 44 60
+}
+
+# --- hanukkah: the menorah -------------------------------------------------
+
+# A nine-branched menorah in gold. The shamash stands taller in the middle;
+# candles alternate blue and white; lit flames flicker between two shapes and
+# three colors. Used by both the pass scene (lighting night by night) and the
+# fail scene (a draft blowing them out).
+#   draw_menorah base_row cx spacing lit_mask lean
+#     lit_mask: 9 chars of 0/1, left to right; lean: 0 still, 1 wind-blown
+draw_menorah() {
+    local base=$1 cx=$2 sp=$3 mask=$4 lean=$5 f=$FRAME i j x r ch cr cg cb h top arm lv
+    arm=$(( base - 7 ))                     # the row the candle cups sit on
+    # foot and stem
+    bgtable_sty 214 170 70 "$base"; put "$base" $(( cx - 5 )) "$STY" "▄▟███████▙▄"
+    bgtable_sty 222 178 76 $(( base - 1 )); put $(( base - 1 )) $(( cx - 1 )) "$STY" "▐█▌"
+    bgtable_sty 230 188 84 $(( base - 2 )); put $(( base - 2 )) "$cx" "$STY" "┃"
+    # the branches: four nested U's meeting the stem, outermost lowest
+    bgtable_sty 230 188 84 $(( arm + 1 ))
+    for (( j=4; j>=1; j-- )); do
+        r=$(( arm + j ))
+        bgtable_sty 230 188 84 "$r"
+        put "$r" $(( cx - j * sp )) "$STY" "┗${TILE_HEAVY:0:j*sp-1}╋${TILE_HEAVY:0:j*sp-1}┛"
+        for (( i=arm+1; i<r; i++ )); do
+            bgtable_sty 230 188 84 "$i"
+            put "$i" $(( cx - j * sp )) "$STY" "┃"; put "$i" $(( cx + j * sp )) "$STY" "┃"
+        done
+    done
+    bgtable_sty 230 188 84 $(( arm + 1 )); put $(( arm + 1 )) "$cx" "$STY" "┃"
+    for (( i=0; i<9; i++ )); do
+        x=$(( cx + (i - 4) * sp ))
+        h=3; r=$arm
+        (( i == 4 )) && { h=3; r=$(( arm - 2 )); }  # the shamash stands higher
+        if (( i == 4 )); then
+            bgtable_sty 230 188 84 "$arm";       put "$arm" "$x" "$STY" "┃"
+            bgtable_sty 230 188 84 $(( arm - 1 )); put $(( arm - 1 )) "$x" "$STY" "┃"
+        fi
+        bgtable_sty 236 196 90 "$r"; put "$r" $(( x - 1 )) "$STY" "▀█▀"
+        top=$(( r - h - 1 ))                    # the flame's row
+        for (( j=r-1; j>top; j-- )); do
+            (( j < 1 )) && continue
+            if (( i == 4 ));     then bgtable_sty 250 236 200 "$j"
+            elif (( i % 2 ));    then bgtable_sty 110 156 240 "$j"
+            else                      bgtable_sty 236 240 252 "$j"; fi
+            put "$j" "$x" "$STY" "█"
+        done
+        (( top < 1 )) && continue
+        if [ "${mask:i:1}" = 1 ]; then
+            lv=${SIN[$(( (f * 7 + i * 13) % 60 ))]}
+            cr=255; cg=$(( 150 + lv * 90 / 1000 )); cb=$(( 40 + lv * 80 / 1000 ))
+            ch="▲"; (( (f + i) % 5 == 0 )) && ch="♦"
+            bgtable_sty "$cr" "$cg" "$cb" "$top"
+            if (( lean )) && (( ${SIN[$(( (f * 3 + i * 5) % 60 ))]} > 600 )); then
+                put "$top" "$x" "$STY" "◣"          # bent over in the draft
+            else
+                put "$top" "$x" "$STY" "$ch"
+            fi
+            # warm halo either side of the flame, and a spark above it
+            bgtable_sty 120 90 50 "$top"
+            put "$top" $(( x - 1 )) "$STY" "·"; put "$top" $(( x + 1 )) "$STY" "·"
+            (( top - 1 >= 1 )) && (( (f + i * 3) % 6 < 3 )) && {
+                bgtable_sty 200 160 90 $(( top - 1 )); put $(( top - 1 )) "$x" "$STY" "˙"; }
+        else
+            bgtable_sty 90 84 76 "$top"; put "$top" "$x" "$STY" "╻"   # a cold wick
+        fi
+    done
+}
+TILE_HEAVY="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+# a dreidel spinning on its point, faces cycling נ ג ה ש
+DREIDEL_FACES=(נ ג ה ש)
+draw_dreidel() { # bottom_row x
+    local y=$1 x=$(( $2 + (${SIN[$(( (FRAME * 6) % 60 ))]} - 500) / 400 )) face cr cg cb
+    face=${DREIDEL_FACES[$(( (FRAME / 2) % 4 ))]}
+    if (( (FRAME / 2) % 2 )); then cr=64; cg=104; cb=206; else cr=92; cg=138; cb=238; fi
+    bgtable_sty 210 216 236 $(( y - 5 )); put $(( y - 5 )) $(( x + 2 )) "$STY" "┃"
+    bgtable_sty "$cr" "$cg" "$cb" $(( y - 4 )); put $(( y - 4 )) "$x" "$STY" "▄███▄"
+    sty 250 250 255 "$cr" "$cg" "$cb";      put $(( y - 3 )) "$x" "$STY" "  $face  "
+    bgtable_sty "$cr" "$cg" "$cb" $(( y - 2 )); put $(( y - 2 )) "$x" "$STY" "█████"
+    bgtable_sty "$cr" "$cg" "$cb" $(( y - 1 )); put $(( y - 1 )) $(( x + 1 )) "$STY" "▀█▀"
+    bgtable_sty 210 216 236 "$y";            put "$y" $(( x + 2 )) "$STY" "╹"
+}
+
+menorah_geom() { # -> MB (base row) MCX MSP
+    MB=$(( H - 2 )); MCX=$(( W / 2 + 1 ))
+    MSP=4; (( W >= 90 )) && MSP=5; (( W < 50 )) && MSP=3
+}
+
+# Pass: one candle more each "night" (about 1.5s), right to left as they are
+# set in, until all eight burn; it holds there, then begins again.
+MENORAH_ORDER=(8 7 6 5 3 2 1 0)
+scene_ok_menorah() {
+    local f=$1 nights mask i top gx
+    BG_KIND=4
+    if [ "$BG_KEY" != "mnr$H" ]; then
+        bgtable_reset
+        hol_grad 1 $(( H - 1 )) 6 10 34  24 30 76
+        BG_KEY="mnr$H"
+    fi
+    bgtable_paint
+    hol_stars "$f" 40 $(( H - 16 ))
+    menorah_geom
+    nights=$(( (f / 15) % 13 )); (( nights > 8 )) && nights=8
+    mask="000010000"
+    for (( i=0; i<nights; i++ )); do
+        local k=${MENORAH_ORDER[$i]}
+        mask="${mask:0:k}1${mask:k+1}"
+    done
+    draw_menorah "$MB" "$MCX" "$MSP" "$mask" 0
+    draw_dreidel "$MB" $(( MCX - 4 * MSP - 14 ))
+    # a few coins of gelt by the dreidel, one catching the light
+    gx=$(( MCX + 4 * MSP + 6 ))
+    for (( i=0; i<4; i++ )); do
+        bgtable_sty 232 186 70 "$MB"; put "$MB" $(( gx + i * 3 )) "$STY" "●"
+    done
+    (( (f / 5) % 4 == 0 )) && { bgtable_sty 255 250 220 $(( MB - 1 )); put $(( MB - 1 )) $(( gx + (f / 20) % 4 * 3 )) "$STY" "✦"; }
+    top=$(( (MB - 14) / 2 - 3 ))
+    hol_ok_banner "$top" 236 242 255  40 60 140 \
+        "night $(( nights )) of eight · zero errors" 200 210 240
+}
+
+# Fail: the window is open. The flames lean and gutter, and every ~3s a gust
+# puts another one out, smoke curling up off the cold wick, until the room
+# is dark; then someone closes the window and relights them all.
+scene_fail_menorah_draft() {
+    local f=$1 out mask i k x r n g
+    BG_KIND=4
+    if [ "$BG_KEY" != "mnrd$H" ]; then
+        bgtable_reset
+        hol_grad 1 $(( H - 1 )) 10 12 22  30 30 44
+        BG_KEY="mnrd$H"
+    fi
+    bgtable_paint
+    # the draft itself: faint streaks blowing across
+    for (( i=0; i<16; i++ )); do
+        r=$(( 1 + (i * 5 + f / 4) % (H - 2) ))
+        x=$(( 1 + (f * 3 + i * 41) % (W + 20) - 10 ))
+        bgtable_sty 70 78 100 "$r"; put "$r" "$x" "$STY" "─ ─"
+    done
+    menorah_geom
+    out=$(( (f / 30) % 11 )); (( out > 9 )) && out=9
+    mask="111111111"
+    for (( i=0; i<out; i++ )); do
+        k=$(( (i * 4) % 9 ))                    # a scattered order: 0 4 8 3 7 …
+        mask="${mask:0:k}0${mask:k+1}"
+    done
+    draw_menorah "$MB" "$MCX" "$MSP" "$mask" 1
+    # smoke rising off the cold wicks
+    for (( i=0; i<9; i++ )); do
+        [ "${mask:i:1}" = 0 ] || continue
+        x=$(( MCX + (i - 4) * MSP ))
+        r=$(( MB - 7 - 4 - (i == 4 ? 2 : 0) - 1 ))
+        for (( n=0; n<3; n++ )); do
+            (( r - n < 1 )) && break
+            g=$(( 110 - n * 24 ))
+            bgtable_sty "$g" "$g" $(( g + 10 )) $(( r - n ))
+            put $(( r - n )) $(( x + n + (${SIN[$(( (f * 4 + i * 11 + n * 9) % 60 ))]} - 500) / 450 )) \
+                "$STY" "░"
+        done
+    done
+    # the menorah is tall: lift the banner so the card clears the flames
+    n=${#ITEMS[@]}; (( n > 12 )) && n=12
+    k=$(( MB - 14 - (n + 2) - 6 )); (( k > H/2 - 7 )) && k=$(( H/2 - 7 ))
+    (( k < 1 )) && k=1
+    hol_fail_banner 255 236 214  60 40 20 "$k"
+}
+
+# --- tables ----------------------------------------------------------------
+
+XMAS_OK=(scene_ok_xmas_tree scene_ok_xmas_sleigh scene_ok_xmas_snowman)
+XMAS_FAIL=(scene_fail_xmas_lights scene_fail_xmas_melt)
+HANUKKAH_OK=(scene_ok_menorah)
+HANUKKAH_FAIL=(scene_fail_menorah_draft)
+
 # ------------------------------------------------------------ scene picker ---
 
 # Which variant is on screen is chosen when the state flips, not per frame —
@@ -7006,15 +8117,42 @@ FAIL_VARIANTS=(scene_fail_pulse scene_fail_storm scene_fail_glitch
                scene_fail_sinking scene_fail_swamp scene_fail_rot)
 OK_PICK=0
 FAIL_PICK=0
+REG_OK=("${OK_VARIANTS[@]}"); REG_FAIL=("${FAIL_VARIANTS[@]}")
+
+# --holiday: the seasonal tables replace the regular ones for this run
+apply_holiday() {
+    case "$HOLIDAY_THEME" in
+        christmas) OK_VARIANTS=("${XMAS_OK[@]}"); FAIL_VARIANTS=("${XMAS_FAIL[@]}")
+                   HOLIDAY_BADGE="❄ christmas" ;;
+        hanukkah)  OK_VARIANTS=("${HANUKKAH_OK[@]}"); FAIL_VARIANTS=("${HANUKKAH_FAIL[@]}")
+                   HOLIDAY_BADGE="✡ hanukkah" ;;
+        *)         OK_VARIANTS=("${XMAS_OK[@]}" "${HANUKKAH_OK[@]}")
+                   FAIL_VARIANTS=("${XMAS_FAIL[@]}" "${HANUKKAH_FAIL[@]}")
+                   HOLIDAY_BADGE="❄ holidays" ;;
+    esac
+    OK_PICK=0; FAIL_PICK=0
+}
+(( HOLIDAY )) && apply_holiday
+
+# December, no flag either way: the holiday scenes join the random rotation
+# alongside the regular ones (pick_scene draws from the combined tables)
+HOLIDAY_MIXED=0
+if (( ! HOLIDAY && ! NO_HOLIDAY )) && [ "${MONTH:-}" = 12 ]; then
+    OK_VARIANTS+=("${XMAS_OK[@]}" "${HANUKKAH_OK[@]}")
+    FAIL_VARIANTS+=("${XMAS_FAIL[@]}" "${HANUKKAH_FAIL[@]}")
+    HOLIDAY_MIXED=1; HOLIDAY_BADGE="❄ december"
+fi
 
 pick_scene() { # ok|fail
     local n step
     if [ "$1" = ok ]; then
         n=${#OK_VARIANTS[@]}
+        (( n < 2 )) && { OK_PICK=0; BG_KEY=""; return; }   # one-scene table
         step=$(( 1 + RANDOM % (n - 1) ))       # never 0, so never a repeat
         OK_PICK=$(( (OK_PICK + step) % n ))
     else
         n=${#FAIL_VARIANTS[@]}
+        (( n < 2 )) && { FAIL_PICK=0; BG_KEY=""; return; }
         step=$(( 1 + RANDOM % (n - 1) ))
         FAIL_PICK=$(( (FAIL_PICK + step) % n ))
     fi
@@ -7028,10 +8166,17 @@ scene_fail() { "${FAIL_VARIANTS[$FAIL_PICK]}" "$1"; }
 list_scenes() {
     local v
     echo "success scenes (--scene NAME):"
-    for v in "${OK_VARIANTS[@]}"; do echo "  ${v#scene_ok_}"; done
+    for v in "${REG_OK[@]}"; do echo "  ${v#scene_ok_}"; done
     echo
     echo "failure scenes (--scene NAME, or fail:NAME to disambiguate):"
-    for v in "${FAIL_VARIANTS[@]}"; do echo "  ${v#scene_fail_}"; done
+    for v in "${REG_FAIL[@]}"; do echo "  ${v#scene_fail_}"; done
+    echo
+    echo "holiday scenes (--holiday[=christmas|hanukkah] for only these; in December"
+    echo "they join the regular rotation unless --no-holiday):"
+    echo "  christmas pass:  $(for v in "${XMAS_OK[@]}"; do printf '%s ' "${v#scene_ok_}"; done)"
+    echo "  christmas fail:  $(for v in "${XMAS_FAIL[@]}"; do printf '%s ' "${v#scene_fail_}"; done)"
+    echo "  hanukkah pass:   $(for v in "${HANUKKAH_OK[@]}"; do printf '%s ' "${v#scene_ok_}"; done)"
+    echo "  hanukkah fail:   $(for v in "${HANUKKAH_FAIL[@]}"; do printf '%s ' "${v#scene_fail_}"; done)"
 }
 
 # --scene NAME -> SCENE_STATE (ok|fail) plus the matching *_PICK index.
@@ -7039,6 +8184,7 @@ list_scenes() {
 # function name, pins which table to search.
 resolve_scene() { # name
     local want=$1 side="" i n
+    [ "$want" = building ] && { SCENE_STATE=building; return 0; }
     case "$want" in
         ok:*)          side=ok;   want=${want#ok:} ;;
         fail:*)        side=fail; want=${want#fail:} ;;
@@ -7067,6 +8213,7 @@ resolve_scene() { # name
 # n/N in --scene mode: step through that state's table, wrapping round
 step_scene() { # +1|-1
     local n
+    [ "$SCENE_STATE" = building ] && return 0
     if [ "$SCENE_STATE" = ok ]; then
         n=${#OK_VARIANTS[@]}
         OK_PICK=$(( (OK_PICK + $1 + n) % n ))
@@ -7079,15 +8226,22 @@ step_scene() { # +1|-1
 
 # the name currently on screen, for the status bar in --scene mode
 scene_name() {
-    if [ "$SCENE_STATE" = ok ]; then SCENE_NAME=${OK_VARIANTS[$OK_PICK]#scene_ok_}
+    if [ "$SCENE_STATE" = building ]; then SCENE_NAME=building
+    elif [ "$SCENE_STATE" = ok ]; then SCENE_NAME=${OK_VARIANTS[$OK_PICK]#scene_ok_}
     else SCENE_NAME=${FAIL_VARIANTS[$FAIL_PICK]#scene_fail_}
     fi
 }
 
 # ----------------------------------------------------------- building scene --
 
+# Amber forge glow: the backdrop breathes, sparks drift up off the bottom
+# edge, and under the banner an indeterminate progress bar runs a comet back
+# and forth (a bright head with a fading tail each side; nine runs, so the
+# bar costs nine segments however wide it is).
+BLD_SPARK='˙·•'
+
 scene_building() {
-    local f=$1 idx lvl
+    local f=$1 idx lvl i x y life ch top msg bw bx hw p span cr cg
     idx=$(( (f * 2) % 60 ))
     lvl=${SIN[$idx]}
     BG_KIND=2; BG_LVL=$lvl
@@ -7101,11 +8255,28 @@ scene_building() {
     fi
     OUT+=${BLDBG[$idx]}
 
-    local top=$(( H/2 - 3 )) msg
+    # sparks: each rises on its own period and fades as it climbs
+    span=$(( H - 2 ))
+    (( span < 4 )) && span=4
+    for (( i=0; i<28; i++ )); do
+        life=$(( (f * (2 + i % 3) / 2 + i * 37) % span ))     # 0 = just born
+        y=$(( H - 1 - life ))
+        (( y < 1 )) && continue
+        x=$(( 1 + (i * 29 + i * i * 7) % W + ${SIN[$(( (f + i * 11) % 60 ))]} / 340 ))
+        p=$(( life * 1000 / span ))
+        if   (( p < 300 )); then ch=${BLD_SPARK:2:1}
+        elif (( p < 700 )); then ch=${BLD_SPARK:1:1}
+        else                     ch=${BLD_SPARK:0:1}; fi
+        cr=$(( 255 - p * 60 / 1000 )); cg=$(( 210 - p * 120 / 1000 ))
+        sty_row "$cr" "$cg" $(( 120 - p * 90 / 1000 )) "$y"
+        put "$y" "$x" "$STY" "$ch"
+    done
+
+    top=$(( H/2 - 5 ))
     (( top < 1 )) && top=1
-    if (( H >= 14 && W >= 52 )); then
-        draw_big "$top" BANNER_BLD 255 $(( 200 + lvl/12 )) 150  60 30 0
-        top=$(( top + 6 ))
+    if (( H >= 16 && W >= 52 )); then
+        draw_big "$top" BANNER_BLD 255 $(( 222 + lvl/30 )) $(( 168 + lvl/20 ))  14 8 2
+        top=$(( top + 7 ))
     else
         msg="BUILDING…"
         center ${#msg}
@@ -7113,10 +8284,36 @@ scene_building() {
         put "$top" "$COL" $'\033[1m'"$STY" "$msg"
         top=$(( top + 2 ))
     fi
+
+    # the comet bar
+    bw=$(( W - 12 )); (( bw > 56 )) && bw=56
+    if (( bw >= 20 && top <= H - 3 )); then
+        hw=16                                   # 3 + 2 + 1 | 4 | 1 + 2 + 3
+        p=$(( (f * 3) % (2 * (bw - hw)) ))      # ping-pong
+        (( p > bw - hw )) && p=$(( 2 * (bw - hw) - p ))
+        center "$bw"; bx=$COL
+        local runs=("$p:70" 3:120 2:170 1:220 4:255 1:220 2:170 3:120
+                    "$(( bw - hw - p )):70") run n w lv
+        x=$bx
+        for run in "${runs[@]}"; do
+            w=${run%%:*}; lv=${run#*:}
+            (( w > 0 )) || continue
+            if (( lv == 70 )); then
+                sty_row 140 86 30 "$top"; ch=${DASHES:0:w}
+            else
+                sty_row 255 $(( 120 + lv * 110 / 255 )) $(( 40 + lv * 150 / 255 )) "$top"
+                ch=${SPACES:0:w}; ch=${ch// /━}
+            fi
+            put "$top" "$x" "$STY" "$ch"
+            x=$(( x + w ))
+        done
+        top=$(( top + 2 ))
+    fi
+
     local spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' idx2=$(( (f/2) % 10 ))
-    msg="${spin:idx2:1} cargo ${JOB}   ${ELAPSED}s"
+    msg="${spin:idx2:1}  cargo ${JOB}  ·  ${ELAPSED}s"
     center ${#msg}
-    sty_row 255 226 180 "$top"
+    sty_row 255 228 186 "$top"
     put "$top" "$COL" "$STY" "$msg"
 }
 
@@ -7179,29 +8376,75 @@ render_scene_at() { # height
 
 # -------------------------------------------------------------- status bar ---
 
+# A bold pill for the state, then a dark strip tinted to match: project and
+# job, warnings in amber, the report's age, and key hints on the right with
+# the keys lit and their labels dimmed. Pieces are dropped from the middle
+# out when the terminal is too narrow for all of them. The bar is one atomic
+# segment, so its dozen style changes cost compose_frame a single segment.
+SB_S=""; SB_N=0
+sb_add() { SB_S+=$1$2; SB_N=$(( SB_N + ${#2} )); }   # style text
+
 status_bar() {
-    local state=$1 sfg sbg icon
+    local state=$1 pill pbg pfg bar txt dim key warn="" left lw mid mw right rw pad
+    local spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
     case "$state" in
-        ok)       icon="✓ passing";  sbg="20;110;50";  sfg="240;255;240" ;;
-        fail)     icon="✗ failing";  sbg="150;24;30";  sfg="255;235;235" ;;
-        building) icon="● building"; sbg="150;96;16";  sfg="255;240;220" ;;
+        ok)       pill=" ✓ PASSING ";  pbg="46;160;90";  pfg="250;255;250"; bar="16;30;22" ;;
+        fail)     pill=" ✗ FAILING ";  pbg="206;46;56";  pfg="255;246;246"; bar="36;14;18" ;;
+        *)        pill=" ${spin:$(( (FRAME/2) % 10 )):1} BUILDING "
+                  pbg="222;150;40"; pfg="40;24;4"; bar="36;26;10" ;;
     esac
-    local warn=""
-    (( WARNINGS > 0 )) && warn=" · ${WARNINGS} warning(s)"
-    local left right
+    txt=$'\033[38;2;214;218;226m\033[48;2;'"$bar"m
+    dim=$'\033[38;2;128;134;148m\033[48;2;'"$bar"m
+    key=$'\033[1m\033[38;2;240;242;248m\033[48;2;'"$bar"m
+
+    SB_S=""; SB_N=0
+    sb_add $'\033[1m\033[38;2;'"$pfg"$'m\033[48;2;'"$pbg"m "$pill"
+    sb_add $'\033[22m'"$txt" "  "
+    left=$SB_S; lw=$SB_N
+
+    SB_S=""; SB_N=0
     if [ -n "${SCENE_STATE:-}" ]; then
-        # preview mode: the scene name is the useful thing, not the build
         scene_name
-        left=" ${PROJECT} │ preview │ ${icon} │ ${SCENE_NAME} "
-        right=" q quit · n/N scene · p pause "
+        sb_add "$txt" "$PROJECT"; sb_add "$dim" "  ›  preview  ›  "; sb_add "$txt" "$SCENE_NAME"
     else
-        left=" ${PROJECT} │ ${JOB} │ ${icon}${warn} │ ${AGE}s ago "
-        right=" q quit · 1-4 job · r rerun · l log · p pause "
+        sb_add "$txt" "$PROJECT"; sb_add "$dim" "  ›  "; sb_add "$txt" "$JOB"
+        (( WARNINGS > 0 )) && {
+            sb_add "$dim" "  ·  "
+            warn="⚠ ${WARNINGS} warning"; (( WARNINGS == 1 )) || warn+=s
+            sb_add $'\033[38;2;240;190;80m\033[48;2;'"$bar"m "$warn"
+        }
+        sb_add "$dim" "  ·  ${AGE}s ago"
     fi
-    local pad=$(( W - ${#left} - ${#right} ))
-    (( pad < 0 )) && { right=""; pad=$(( W - ${#left} )); }
+    mid=$SB_S; mw=$SB_N
+    local badge="" bw=0
+    [ -n "$HOLIDAY_BADGE" ] && {
+        SB_S=""; SB_N=0
+        sb_add "$dim" "  ·  "; sb_add "$txt" "${HOLIDAY_BADGE}"
+        badge=$SB_S; bw=$SB_N
+    }
+
+    SB_S=""; SB_N=0
+    if [ -n "${SCENE_STATE:-}" ]; then
+        sb_add "$key" "q"; sb_add $'\033[22m'"$dim" " quit  "
+        sb_add "$key" "n/N"; sb_add $'\033[22m'"$dim" " scene  "
+        sb_add "$key" "p"; sb_add $'\033[22m'"$dim" " pause "
+    else
+        sb_add "$key" "q"; sb_add $'\033[22m'"$dim" " quit  "
+        sb_add "$key" "1-4"; sb_add $'\033[22m'"$dim" " job  "
+        sb_add "$key" "r"; sb_add $'\033[22m'"$dim" " rerun  "
+        sb_add "$key" "l"; sb_add $'\033[22m'"$dim" " log  "
+        sb_add "$key" "p"; sb_add $'\033[22m'"$dim" " pause "
+    fi
+    right=$SB_S; rw=$SB_N
+
+    # narrow terminals: lose the holiday badge first, then the key hints,
+    # then the middle strip
+    if (( lw + mw + bw + rw + 2 <= W )); then mid+=$badge; mw=$(( mw + bw )); fi
+    (( lw + mw + rw + 2 > W )) && { right=""; rw=0; }
+    (( lw + mw > W )) && { mid=""; mw=0; }
+    pad=$(( W - lw - mw - rw ))
     (( pad < 0 )) && pad=0
-    OUT+=$'\033['"$H;1H"$'\033[38;2;'"$sfg"$'m\033[48;2;'"$sbg"$'m'"${left}${SPACES:0:pad}${right}"
+    card_atom "$H" 1 "$W" "$left$mid$txt${SPACES:0:pad}$right"
 }
 
 # ------------------------------------------------------------------ main -----
@@ -7211,6 +8454,11 @@ status_bar() {
 
 SCENE_STATE=""
 if [ -n "$SCENE_ONLY" ]; then
+    # a holiday scene named without --holiday switches the holiday set on, so
+    # n/N then steps through its neighbours
+    if ! resolve_scene "$SCENE_ONLY" && (( ! HOLIDAY && ! HOLIDAY_MIXED )); then
+        HOLIDAY=1; HOLIDAY_THEME=all; apply_holiday
+    fi
     resolve_scene "$SCENE_ONLY" || {
         echo "unknown scene: $SCENE_ONLY" >&2
         echo "try --list-scenes" >&2
@@ -7244,6 +8492,7 @@ OK_DELAY_FRAMES=$(awk -v ms="$OK_DELAY_MS" -v s="$FRAME_SLEEP" -v o="$FRAME_OVER
 SCENE_H=0
 PREV_OUT=""
 REDRAW=1
+SHOWN=""
 # roll the first variant of each kind, so a run does not always open the same way
 # (--scene already pinned its pick, so leave that one alone)
 [ "$SCENE_STATE" = ok ]   || OK_PICK=$(( RANDOM % ${#OK_VARIANTS[@]} ))
@@ -7306,6 +8555,8 @@ while :; do
         kill -0 "$BACON_PID" 2>/dev/null || { CMD_ERROR=1; ERRORS=1; }
     fi
 
+    # previewing the building scene: let its clock run
+    [ "$SCENE_STATE" = building ] && ELAPSED=$SECONDS
     if [ -n "$SCENE_STATE" ]; then STATE=$SCENE_STATE
     elif (( BUILDING )); then STATE=building
     elif (( ERRORS > 0 || TEST_FAILS > 0 || CMD_ERROR )); then STATE=fail
@@ -7332,8 +8583,26 @@ while :; do
     if (( OK_HOLD > 0 )); then
         OK_HOLD=$(( OK_HOLD - 1 ))
         STATE=building
-        (( OK_HOLD == 0 )) && REDRAW=1     # clean slate for the reveal
     fi
+
+    # what is actually on screen; a change wipes the new scene in
+    case "$STATE" in
+        ok)   shown="ok$OK_PICK" ;;
+        fail) shown="fail$FAIL_PICK" ;;
+        *)    shown=building ;;
+    esac
+    if [ "$shown" != "$SHOWN" ]; then
+        # results wipe in; building cuts straight in, since a quick build
+        # can finish before a wipe would, and the word never shows whole
+        if [ -n "$SHOWN" ] && (( ! REDRAW )) && [ "$STATE" != building ]; then
+            trans_start "$STATE"
+        else
+            TRANS_K=-1; TRANS_EDGE=0; OLD_ROW=(); TRANS_FLUSH=1
+        fi
+        SHOWN=$shown
+    fi
+    (( REDRAW )) && TRANS_K=-1
+    trans_step
 
     # ---- render ----
     case "$VIEW" in
@@ -7357,7 +8626,8 @@ while :; do
     # One synchronized write per frame: the terminal never shows a half-painted
     # scene. Identical frames (paused, idle) are not written at all, and only
     # the rows that changed go out (see compose_frame — tmux needs this).
-    if [ "$OUT" != "$PREV_OUT" ]; then
+    if [ "$OUT" != "$PREV_OUT" ] || (( TRANS_EDGE || TRANS_FLUSH )); then
+        TRANS_FLUSH=0
         compose_frame
         [ -n "$FRAME_OUT" ] && printf '\033[?2026h%s\033[?2026l' "$FRAME_OUT"
         PREV_OUT=$OUT
@@ -7373,8 +8643,8 @@ while :; do
             p|P) PAUSED=$(( 1 - PAUSED )) ;;
             # rerun, job switch and the log view all need a bacon behind them,
             # so in --scene mode n/N step through the scenes instead
-            n) [ -n "$SCENE_STATE" ] && { step_scene 1; REDRAW=1; } ;;
-            N) [ -n "$SCENE_STATE" ] && { step_scene -1; REDRAW=1; } ;;
+            n) [ -n "$SCENE_STATE" ] && step_scene 1 ;;
+            N) [ -n "$SCENE_STATE" ] && step_scene -1 ;;
             r|R) [ -n "$SCENE_STATE" ] || { start_bacon; REDRAW=1; } ;;
             l|L) [ -n "$SCENE_STATE" ] && continue
                  case "$VIEW" in
