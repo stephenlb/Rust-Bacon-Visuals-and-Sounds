@@ -1305,97 +1305,190 @@ scene_ok_aurora() {
 
 # ---------------------------------------------------- happy scene: sunrise ---
 
-# Sunrise over open water: half a sun on the horizon, a shimmering reflection
-# column, wave rows that each drift at their own speed, gulls, and a boat.
+# Sundown over open water: a dusk sky with the first stars, a sun half sunk
+# into the horizon, lit cloud streaks, a calm sea whose swell grows toward the
+# viewer, a broken glitter path under the sun, gulls, and a sailboat
+# silhouette crossing in front of it all.
 SUN_SEA=("  ▄███▄  " " ███████ " "█████████")
 BOAT=("  ▲  " " ╱|╲ " "╲___╱")
+DUSK_SUN=("   ▂▄▆▇▇▇▆▄▂   " " ▄███████████▄ " "███████████████")
+SAILBOAT=("      │" "     ▟│▙" "    ▟█│█▙" "   ▟██│██▙" \
+          "  ▄▄▄▄▄▄▄▄▄▄▄▄" "   ▀▀▀▀▀▀▀▀▀")
+DUSK_CLOUD=("▁▂▂▃▃▃▂▂▂▁▁" "▁▁▂▂▂▃▃▃▃▂▂▂▁▁▁" "▁▂▃▃▂▂▁")
+
+# put, but leading and trailing blanks are skipped so the scene shows through
+put_trim() { # row col style text
+    local t=$4 c=$2 s
+    s=${t%%[! ]*}; t=${t#"$s"}; c=$(( c + ${#s} ))
+    s=${t##*[! ]}; t=${t%"$s"}
+    put "$1" "$c" "$3" "$t"
+}
+
+# MIX3 = rgb of row r's backdrop moved k/1000 of the way toward r g b
+mix_bg() { # row r g b k -> MR MG MB
+    local br=${BGROW_R[$1]:-12} bg=${BGROW_G[$1]:-12} bb=${BGROW_B[$1]:-16}
+    MR=$(( br + ($2 - br) * $5 / 1000 ))
+    MG=$(( bg + ($3 - bg) * $5 / 1000 ))
+    MB=$(( bb + ($4 - bb) * $5 / 1000 ))
+}
 
 scene_ok_sunrise() {
-    local f=$1 r t i x y hz top msg off pulse g
+    local f=$1 r t i x y d k hz top msg off pulse sh len gap span
     hz=$(( H * 45 / 100 ))
-    (( hz < 4 )) && hz=4
+    (( hz < 5 )) && hz=5
     (( hz > H-4 )) && hz=$(( H-4 ))
+    span=$(( H - 1 - hz )); (( span < 1 )) && span=1
     BG_KIND=4
-    if [ "$BG_KEY" != "sunrise$H" ]; then
+    if [ "$BG_KEY" != "sunrise$H.$W" ]; then
         bgtable_reset
+        # indigo overhead, rose through the middle, ember at the waterline
         for (( r=1; r<=hz; r++ )); do
-            t=$(( (r-1)*1000 / hz ))
-            bgtable_row "$r" $(( 72 + 180*t/1000 )) $(( 38 + 122*t/1000 )) \
-                             $(( 96 + 20*t/1000 ))
+            t=$(( (r-1)*1000 / (hz>1 ? hz-1 : 1) ))
+            if (( t < 550 )); then
+                t=$(( t * 1000 / 550 ))
+                bgtable_row "$r" $(( 28 + 112*t/1000 )) $(( 22 + 44*t/1000 )) \
+                                 $(( 60 + 56*t/1000 ))
+            else
+                t=$(( (t-550) * 1000 / 450 ))
+                bgtable_row "$r" $(( 140 + 112*t/1000 )) $(( 66 + 98*t/1000 )) \
+                                 $(( 116 - 20*t/1000 ))
+            fi
         done
+        # the sea mirrors the sky's dusk near the horizon, then deepens
         for (( r=hz+1; r<=H-1; r++ )); do
-            t=$(( (r-hz)*1000 / (H-hz>0 ? H-hz : 1) ))
-            bgtable_row "$r" $(( 26 + 10*t/1000 )) $(( 58 + 24*t/1000 )) \
-                             $(( 104 - 40*t/1000 ))
+            t=$(( (r-hz-1)*1000 / span ))
+            bgtable_row "$r" $(( 96 - 82*t/1000 )) $(( 70 - 50*t/1000 )) \
+                             $(( 118 - 70*t/1000 ))
         done
-        BG_KEY="sunrise$H"
+        # swell tiles: sparse and fine far off, fuller close in
+        tile_of "˜             ˜˜         " $(( W + 30 )); DUSK_W0=$TILE
+        tile_of "~         ˜       " $(( W + 30 ));        DUSK_W1=$TILE
+        tile_of "~~       ~         ≈      " $(( W + 30 )); DUSK_W2=$TILE
+        tile_of "━" 40; DUSK_THICK=$TILE
+        tile_of "─" 40; DUSK_THIN=$TILE
+        BG_KEY="sunrise$H.$W"
     fi
     bgtable_paint
 
+    # where the banner goes decides where the gulls have room to fly
+    local big=0 glo ghi
+    top=$(( hz - 9 ))
+    (( H >= 20 && W >= 60 && top >= 1 )) && big=1
+    if (( big )); then glo=2; ghi=$(( top - 2 ))
+    else glo=4; ghi=$(( hz - 4 )); fi
+    (( ghi < glo )) && ghi=$glo
+
+    # first stars, high up where the sky is darkest
+    for (( i=0; i<14; i++ )); do
+        y=$(( 1 + (i * 7 + i*i) % (hz / 3 > 1 ? hz / 3 : 1) ))
+        x=$(( 1 + (i * 53 + i*i*17) % W ))
+        k=$(( 250 + ${SIN[$(( (f + i*13) % 60 ))]} * 450 / 1000 ))
+        mix_bg "$y" 255 240 220 "$k"
+        sty "$MR" "$MG" "$MB" "${BGROW_R[$y]}" "${BGROW_G[$y]}" "${BGROW_B[$y]}"
+        (( i % 4 )) && put "$y" "$x" "$STY" "·" || put "$y" "$x" "$STY" "✦"
+    done
+
     pulse=${SIN[$(( f % 60 ))]}
     local sc=$(( W / 3 ))
-    # the sun, sitting on the waterline
+    # the sun, half under the waterline: pale gold on top, deep amber below
     for i in 0 1 2; do
         r=$(( hz - 2 + i ))
-        (( r < 1 || r > hz )) && continue
-        bgtable_sty 255 $(( 168 + pulse * 50 / 1000 )) 90 "$r"
-        put "$r" $(( sc - 4 )) "$STY" "${SUN_SEA[$i]}"
+        (( r < 1 )) && continue
+        sty 255 $(( 228 - i*26 + pulse*16/1000 )) $(( 150 - i*30 )) \
+            "${BGROW_R[$r]}" "${BGROW_G[$r]}" "${BGROW_B[$r]}"
+        put_trim "$r" $(( sc - 7 )) "$STY" "${DUSK_SUN[$i]}"
     done
 
-    # wave rows: one tile sliced at a per-row offset, so the sea drifts in bands
-    tile_of "≈  ~ ˜ ≈~  " $(( W + 16 ))
-    for (( r=hz+1; r<=H-1; r++ )); do
-        off=$(( (f * (1 + r % 3) / 3 + r * 5) % 12 ))
-        t=$(( (r-hz)*1000 / (H-hz>0 ? H-hz : 1) ))
-        bgtable_sty $(( 120 - 40*t/1000 )) $(( 190 - 50*t/1000 )) \
-                    $(( 235 - 60*t/1000 )) "$r"
-        put "$r" 1 "$STY" "${TILE:off:W}"
-    done
-
-    # the sun's reflection: a broken gold column under the disc
-    for (( r=hz+1; r<=H-1; r++ )); do
-        (( (r + f/4) % 3 == 0 )) && continue
-        g=$(( 150 + ${SIN[$(( (f*3 + r*9) % 60 ))]} * 90 / 1000 ))
-        bgtable_sty 255 "$g" 110 "$r"
-        x=$(( sc - 2 + (${SIN[$(( (f*2 + r*17) % 60 ))]} - 500) / 250 ))
-        put "$r" "$x" "$STY" "≈≈≈≈"
-    done
-
-    # gulls over the water
+    # thin cloud streaks lit from below, drifting at their own pace
     for i in 0 1 2; do
-        x=$(( (f * 3 / 10 + i * 23) % (W + 16) - 8 ))
-        y=$(( 2 + i * 2 + hz / 6 ))
-        (( y < 1 || y > hz )) && continue
-        bgtable_sty 60 40 60 "$y"
-        if (( (f/5 + i) % 2 )); then put "$y" "$x" "$STY" "╲╱"
-        else                         put "$y" "$x" "$STY" "╱╲"; fi
+        y=$(( hz - 1 - i * 2 ))
+        (( y < 2 )) && continue
+        x=$(( (f * (2 + i) / 20 + i * 47) % (W + 30) - 15 ))
+        mix_bg "$y" 255 196 176 $(( 420 - i * 60 ))
+        sty "$MR" "$MG" "$MB" "${BGROW_R[$y]}" "${BGROW_G[$y]}" "${BGROW_B[$y]}"
+        put "$y" "$x" "$STY" "${DUSK_CLOUD[$i]}"
     done
 
-    # a boat, bobbing a row as it crosses
-    local bx=$(( (f * 2 / 5) % (W + 14) - 7 ))
-    local by=$(( hz + 2 + (f / 9) % 2 ))
+    # the swell: each row drifts at its own speed, faster toward the viewer
+    for (( r=hz+1; r<=H-1; r++ )); do
+        d=$(( r - hz ))
+        off=$(( (f * (1 + d) / 6 + r * 37) % 25 ))
+        mix_bg "$r" 200 180 230 $(( 220 + d * 260 / span ))
+        sty "$MR" "$MG" "$MB" "${BGROW_R[$r]}" "${BGROW_G[$r]}" "${BGROW_B[$r]}"
+        if (( d <= 2 )); then put "$r" 1 "$STY" "${DUSK_W0:off:W}"
+        elif (( d <= 5 )); then put "$r" 1 "$STY" "${DUSK_W1:off:W}"
+        else put "$r" 1 "$STY" "${DUSK_W2:off:W}"; fi
+    done
+
+    # the glitter path: broken gold strokes, widest at the horizon, fading
+    # and narrowing as they come in
+    for (( r=hz+1; r<=H-1; r++ )); do
+        d=$(( r - hz ))
+        # close in, the path breaks up: rows drop out in a drifting pattern
+        (( d > 3 && (r * 5 + f / 5) % 4 == 0 )) && continue
+        sh=${SIN[$(( (f*3 + r*13) % 60 ))]}
+        k=$(( (950 - (d-1) * 520 / span) * (650 + sh * 35 / 100) / 1000 ))
+        mix_bg "$r" 255 186 96 "$k"
+        sty "$MR" "$MG" "$MB" "${BGROW_R[$r]}" "${BGROW_G[$r]}" "${BGROW_B[$r]}"
+        len=$(( 15 - d * 11 / span ))
+        (( sh > 750 )) && len=$(( len - 2 ))
+        (( len < 3 )) && len=3
+        x=$(( sc - len / 2 + (${SIN[$(( (f*2 + r*17) % 60 ))]} - 500) / 260 ))
+        gap=$(( 1 + (f / 3 + r * 7) % (len - 2) ))   # leaves >= 1 cell after it
+        if (( d <= 2 )); then
+            put "$r" "$x" "$STY" "${DUSK_THICK:0:gap}"
+            put "$r" $(( x + gap + 1 )) "$STY" "${DUSK_THICK:0:len-gap-1}"
+        else
+            put "$r" "$x" "$STY" "${DUSK_THIN:0:gap}"
+            put "$r" $(( x + gap + 1 )) "$STY" "${DUSK_THIN:0:len-gap-1}"
+        fi
+    done
+
+    # gulls gliding, rising and falling a little on the air
     for i in 0 1 2; do
-        r=$(( by + i ))
+        x=$(( (f * (3 + i) / 12 + i * 29) % (W + 16) - 8 ))
+        y=$(( glo + (i * 2) % (ghi - glo + 1) \
+              + (${SIN[$(( (f + i*20) % 60 ))]} > 700 ? 1 : 0) ))
+        (( y > hz - 3 )) && y=$(( hz - 3 ))
+        (( y < 1 )) && continue
+        mix_bg "$y" 34 20 42 860
+        sty "$MR" "$MG" "$MB" "${BGROW_R[$y]}" "${BGROW_G[$y]}" "${BGROW_B[$y]}"
+        if (( (f/6 + i) % 3 )); then put "$y" "$x" "$STY" "~v~"
+        else                         put "$y" "$x" "$STY" "-v-"; fi
+    done
+
+    # a sailboat in silhouette, sails against the sky, hull in the water
+    local bx=$(( (f * 3 / 10 + W * 3 / 5) % (W + 30) - 16 ))
+    local bt=$(( hz - 3 ))
+    for i in 0 1 2 3 4 5; do
+        r=$(( bt + i ))
         (( r < 1 || r > H-1 )) && continue
-        bgtable_sty 250 240 230 "$r"
-        put "$r" "$bx" "$STY" "${BOAT[$i]}"
+        bgtable_sty 38 22 44 "$r"
+        put_trim "$r" "$bx" "$STY" "${SAILBOAT[$i]}"
     done
+    # its wake, trailing off the stern
+    r=$(( hz + 2 ))
+    if (( r <= H-1 )); then
+        mix_bg "$r" 235 220 245 520
+        sty "$MR" "$MG" "$MB" "${BGROW_R[$r]}" "${BGROW_G[$r]}" "${BGROW_B[$r]}"
+        if (( (f/4) % 2 )); then put_trim "$r" $(( bx - 3 )) "$STY" "˜~ "
+        else                     put_trim "$r" $(( bx - 3 )) "$STY" " ~˜"; fi
+    fi
 
-    top=$(( hz - 9 ))
-    if (( H >= 20 && W >= 60 && top >= 1 )); then
-        draw_big "$top" BANNER_OK 255 250 235  120 50 30
+    if (( big )); then
+        draw_big "$top" BANNER_OK 255 248 232  70 30 60
         top=$(( top + 6 ))
     else
         top=1
         msg="✓  ALL GOOD"
         center ${#msg}
-        bgtable_sty 255 250 235 "$top"
+        bgtable_sty 255 248 232 "$top"
         put "$top" "$COL" $'\033[1m'"$STY" "$msg"
         top=$(( top + 1 ))
     fi
     msg="smooth sailing"
     center ${#msg}
-    bgtable_sty 255 225 190 "$top"
+    bgtable_sty 255 214 186 "$top"
     put "$top" "$COL" "$STY" "$msg"
 }
 
@@ -3533,290 +3626,494 @@ scene_ok_kites() {
 
 # -------------------------------------------------- happy scene: carousel ----
 
-# A carousel turning at a night fair: a scalloped canopy with the stripes
-# walking round it, bulbs chasing the valance, horses swinging past on brass
-# poles — the near side low and lit, the far side small, high and behind the
-# mirrored drum — and warm light pooling on the ground with the crowd in it.
+# A carousel turning at a night fair: a cone canopy with its stripes running
+# down from the finial and turning round it, a gold rim of chasing bulbs over a
+# scalloped valance, a mirrored drum, horses rising and falling on brass poles
+# (the far side small and high behind the drum, the near side large and
+# bright) and a striped platform skirt, with striped tents and a crowd around.
 #
-# The canopy's shape depends only on the window and the stripe phase, so all
-# CAR_PHASES phases are rasterized on demand and replayed; the tents pitched
-# beside the ride are fixed for a window size and cached the same way. Only the
-# horses, the bulbs, the mirrors and the crowd are redrawn per frame.
-# facing right: ears and head, then the neck, the body with its tail, the legs
-CAR_NEAR=("        ▄▟▖" "    ▗▄▄███▛" "▚▄█████████" "  ▐▌   ▐▌  ")
-CAR_FAR=("     ▄▟" "  ▄████" "▚██████" " ▌   ▌ ")
-CAR_STRIPE=3                    # columns per stripe
-CAR_PHASES=6                    # 2 * CAR_STRIPE, so the stripes loop seamlessly
-CAR_CANOPY=(); CAR_CANOPY_KEY=""
+# The stripes, rim, drum mirrors and skirt panels are placed by angle: a column
+# maps back to its angle round the ride by asin(x / radius), so they bunch up
+# towards the edges and the ride reads as round. They all repeat every 36
+# degrees and the ride turns 6 degrees a frame (the horses' speed), so
+# CAR_PHASES rasterized phases replay seamlessly. The tents, bunting and ground
+# glow are fixed for a window size. Only the horses, bulbs and crowd are drawn
+# per frame.
+#
+# Sprites are drawn with put_runs, so their blanks show what is behind them.
+# near side, moving right: ears, head and neck, body and tail, legs mid-gallop
+CAR_NEAR=("        ▗▙▖" "▖      ▗█▛▀" "▜▗█████▌▀  " " ▟▘▝▙ ▝▌▝▄ ")
+# far side, moving left: the same horse, smaller and mirrored
+CAR_FAR=("▗▟▖     " " ▀▙███▌▟" " ▞▞ ▞▝▚ ")
+CAR_STRIPES=20                  # stripes round the canopy (18 degrees each)
+CAR_PHASES=6                    # 36 degrees (one stripe pair) at 6 a frame
+CAR_HORSES=6
+CAR_ASIN=()                     # asin(u/100) in degrees, u = 0..100
+CAR_CANOPY=(); CAR_DRUM=(); CAR_RIDE=(); CAR_KEY=""; CAR_FLAT=""
 CAR_FAIR=""; CAR_FAIR_KEY=""
 
-# one canopy phase: four sloping rows of stripes, then the scalloped valance
-build_carousel_canopy() { # idx apex cx unit
-    local idx=$1 apex=$2 cx=$3 unit=$4
-    local n r half c lo hi len start k stripe dim fr fg fb lobe save=$OUT
-    local sh=$(( CAR_PHASES - idx ))    # so a rising phase walks the stripes right
-    OUT=""
-    for n in 0 1 2 3 4; do
-        r=$(( apex + n ))
-        (( r < 1 || r > H-1 )) && continue
-        half=$(( (n + 1) * unit + 2 ))
-        (( n == 4 )) && lobe="▙█▟" || lobe="███"
-        # the stripe grid is offset by the phase, so the run boundaries walk
-        # sideways and the whole canopy reads as turning
-        start=$(( -half - (half + sh) % CAR_STRIPE ))
-        for (( c=start; c<=half; c+=CAR_STRIPE )); do
-            lo=$(( c < -half ? -half : c ))
-            hi=$(( c + CAR_STRIPE - 1 )); (( hi > half )) && hi=$half
-            len=$(( hi - lo + 1 ))
-            (( len < 1 )) && continue
-            k=$(( c + half + sh + 300 ))     # kept positive: bash truncates to 0
-            stripe=$(( (k / CAR_STRIPE) % 2 ))
-            dim=$(( 1000 - (c < 0 ? -c : c) * 420 / half ))
-            (( dim < 300 )) && dim=300
-            if (( stripe )); then fr=232; fg=72; fb=78
-            else                  fr=248; fg=242; fb=232
-            fi
-            bgtable_sty $(( fr*dim/1000 )) $(( fg*dim/1000 )) $(( fb*dim/1000 )) "$r"
-            put "$r" $(( cx + lo )) "$STY" "${lobe:$(( lo - c )):len}"
-        done
+# like put, but blanks are see-through: only the inked runs are written
+put_runs() { # row col style text
+    local r=$1 c=$2 st=$3 t=$4 run
+    while [ -n "$t" ]; do
+        run=${t%%[ ]*}
+        [ -n "$run" ] && put "$r" "$c" "$st" "$run"
+        c=$(( c + ${#run} )); t=${t:${#run}}
+        run=${t%%[! ]*}
+        c=$(( c + ${#run} )); t=${t:${#run}}
     done
-    CAR_CANOPY[$idx]=$OUT
-    OUT=$save
 }
 
-# the tents pitched either side of the ride, with bunting strung between them
-build_carousel_fair() { # cy cx
-    local cy=$1 cx=$2 i n r c x y w half line save=$OUT
+# column offset c on a ring of half-width hw -> CTH (degrees, -90..90, 0 facing
+# us) and CCOS (cos of that angle, 0..1000)
+car_angle() { # c hw
+    local u=$(( ($1 < 0 ? -$1 : $1) * 100 / ($2 > 0 ? $2 : 1) ))
+    (( u > 100 )) && u=100
+    CTH=${CAR_ASIN[$u]}
+    (( $1 < 0 )) && CTH=$(( -CTH ))
+    CCOS=$(( (${SIN[$(( ((CTH + 360) / 6 + 15) % 60 ))]} - 500) * 2 ))
+    (( CCOS < 0 )) && CCOS=0
+}
+
+# run-length writer for the rasterizers: cells with the same style and row
+# are joined into one put, which keeps compose_frame's segment count down
+car_cell() { # row col style glyph
+    if [ "$1" = "$RL_R" ] && [ "$3" = "$RL_S" ] && (( $2 == RL_C + ${#RL_T} )); then
+        RL_T+=$4; return
+    fi
+    car_flush
+    RL_R=$1; RL_C=$2; RL_S=$3; RL_T=$4
+}
+car_flush() {
+    [ -n "$RL_T" ] && put "$RL_R" "$RL_C" "$RL_S" "$RL_T"
+    RL_R=""; RL_T=""
+}
+
+# one phase of the canopy, the drum and the platform
+build_carousel() { # idx apex cx rim cy dw
+    local idx=$1 apex=$2 cx=$3 rim=$4 cy=$5 dw=$6
+    local rot=$(( $1 * 6 )) n r c ht hb hw g a fr dim fr_ fg_ fb_ save=$OUT
+    local RL_R="" RL_C=0 RL_S="" RL_T=""
+
+    # the cone: four rows, eight half-block steps, so the slope runs smooth
+    OUT=""
+    for n in 0 1 2 3; do
+        r=$(( apex + n ))
+        (( r < 1 || r > H-1 )) && continue
+        ht=$(( rim * (2*n + 1) / 9 )); hb=$(( rim * (2*n + 2) / 9 ))
+        for (( c=-hb; c<=hb; c++ )); do
+            (( c < -ht || c > ht )) && g="▄" || g="█"
+            car_angle "$c" "$hb"
+            a=$(( (CTH - rot + 720) / 18 % 2 ))
+            dim=$(( (340 + 660 * CCOS / 1000) / 40 * 40 - n * 25 ))
+            if (( a )); then fr_=226; fg_=58; fb_=70
+            else             fr_=250; fg_=240; fb_=220
+            fi
+            bgtable_sty $(( fr_*dim/1000 )) $(( fg_*dim/1000 )) $(( fb_*dim/1000 )) "$r"
+            car_cell "$r" $(( cx + c )) "$STY" "$g"
+        done
+    done
+    # the gold rim the bulbs sit on, then the scalloped valance under it
+    r=$(( apex + 4 ))
+    if (( r >= 1 && r <= H-1 )); then
+        for (( c=-rim; c<=rim; c++ )); do
+            car_angle "$c" "$rim"
+            dim=$(( (300 + 700 * CCOS / 1000) / 50 * 50 ))
+            bgtable_sty $(( 214*dim/1000 )) $(( 156*dim/1000 )) $(( 64*dim/1000 )) "$r"
+            car_cell "$r" $(( cx + c )) "$STY" "█"
+        done
+    fi
+    r=$(( apex + 5 ))
+    if (( r >= 1 && r <= H-1 )); then
+        for (( c=-rim+1; c<=rim-1; c++ )); do
+            car_angle "$c" "$rim"
+            fr=$(( (CTH - rot + 720) % 18 ))
+            (( fr < 4 || fr > 14 )) && g="▀" || g="█"
+            a=$(( (CTH - rot + 720) / 18 % 2 ))
+            dim=$(( (280 + 600 * CCOS / 1000) / 40 * 40 ))
+            if (( a )); then fr_=226; fg_=58; fb_=70
+            else             fr_=250; fg_=240; fb_=220
+            fi
+            bgtable_sty $(( fr_*dim/1000 )) $(( fg_*dim/1000 )) $(( fb_*dim/1000 )) "$r"
+            car_cell "$r" $(( cx + c )) "$STY" "$g"
+        done
+    fi
+    car_flush
+    CAR_CANOPY[$idx]=$OUT
+
+    # the drum: mirror panels between gold mullions, the mirrors warmer and
+    # brighter where they face us
+    OUT=""
+    for (( r=apex+6; r<=cy-1; r++ )); do
+        (( r < 1 || r > H-1 )) && continue
+        g=$(( (r - apex - 6) * 1000 / (cy - apex - 6 > 0 ? cy - apex - 6 : 1) ))
+        for (( c=-dw; c<=dw; c++ )); do
+            car_angle "$c" "$dw"
+            fr=$(( (CTH - rot + 720) % 36 ))
+            dim=$(( (360 + 640 * CCOS / 1000) / 40 * 40 ))
+            if (( fr < 8 )); then
+                bgtable_sty $(( 222*dim/1000 )) $(( 168*dim/1000 )) $(( 72*dim/1000 )) "$r"
+                car_cell "$r" $(( cx + c )) "$STY" "▐"
+            else
+                dim=$(( dim * (1000 - g * 3 / 10) / 1000 ))
+                (( fr > 14 && fr < 22 )) && dim=$(( dim + 120 ))
+                bgtable_sty $(( 236*dim/1000 )) $(( 214*dim/1000 )) $(( 196*dim/1000 )) "$r"
+                car_cell "$r" $(( cx + c )) "$STY" "█"
+            fi
+        done
+    done
+    car_flush
+    CAR_DRUM[$idx]=$OUT
+
+    # the platform: a wooden deck with rounded ends, and a skirt of painted
+    # panels turning with the rest
+    OUT=""
+    hw=$(( rim - 1 ))
+    r=$cy
+    if (( r >= 1 && r <= H-1 )); then
+        for (( c=-hw; c<=hw; c++ )); do
+            car_angle "$c" "$hw"
+            dim=$(( (520 + 480 * CCOS / 1000) / 60 * 60 ))
+            (( c == -hw )) && g="▟" || { (( c == hw )) && g="▙" || g="█"; }
+            bgtable_sty $(( 168*dim/1000 )) $(( 118*dim/1000 )) $(( 78*dim/1000 )) "$r"
+            car_cell "$r" $(( cx + c )) "$STY" "$g"
+        done
+    fi
+    r=$(( cy + 1 ))
+    if (( r >= 1 && r <= H-1 )); then
+        for (( c=-hw; c<=hw; c++ )); do
+            car_angle "$c" "$hw"
+            fr=$(( (CTH - rot + 720) % 36 ))
+            dim=$(( (300 + 700 * CCOS / 1000) / 50 * 50 ))
+            (( c == -hw )) && g="▜" || { (( c == hw )) && g="▛" || g="█"; }
+            if (( fr < 4 )); then fr_=236; fg_=190; fb_=96
+            elif (( fr < 20 )); then fr_=176; fg_=40; fb_=56
+            else fr_=58; fg_=104; fb_=128
+            fi
+            bgtable_sty $(( fr_*dim/1000 )) $(( fg_*dim/1000 )) $(( fb_*dim/1000 )) "$r"
+            car_cell "$r" $(( cx + c )) "$STY" "$g"
+        done
+    fi
+    car_flush
+    # the tents, the canopy and the platform never overlap anything drawn under
+    # them, so they go down as one raster, one atomic segment a row
+    CAR_FLAT=$CAR_FAIR${CAR_CANOPY[$idx]}$OUT
+    OUT=$save
+    flatten_raster CAR_FLAT          # takes a plain name, not an array element
+    CAR_RIDE[$idx]=$CAR_FLAT; CAR_FLAT=""
+}
+
+# the striped tents either side, bunting strung from them to the ride, and the
+# warm light the ride throws on the ground
+build_carousel_fair() { # cy cx rim apex
+    local cy=$1 cx=$2 rim=$3 apex=$4 i n r c g x y x0 y0 x1 y1 t ht hb s dim
+    local fr_ fg_ fb_ save=$OUT RL_R="" RL_C=0 RL_S="" RL_T=""
     OUT=""
     for i in 0 1; do
-        x=$(( i == 0 ? W/9 : W - W/9 ))
+        x=$(( i == 0 ? W/11 + 2 : W - W/11 - 2 ))
         for n in 0 1 2 3 4; do
             r=$(( cy - 4 + n ))
             (( r < 1 || r > H-1 )) && continue
-            half=$(( n + 1 ))
-            line=""
-            for (( c=-half; c<=half; c++ )); do
-                (( (c + 60 + i) % 3 )) && line+="█" || line+="▓"
+            ht=$(( n * 3 / 2 )); hb=$(( (2*n + 1) * 3 / 4 + 1 ))
+            for (( c=-hb; c<=hb; c++ )); do
+                (( c < -ht || c > ht )) && g="▄" || g="█"
+                s=$(( (c * 4 / hb + 8 + (c < 0 ? -1 : 0)) % 2 ))
+                dim=$(( 640 - (c < 0 ? -c : c) * 260 / hb ))
+                if (( s )); then fr_=236; fg_=222; fb_=200
+                elif (( i )); then fr_=150; fg_=84; fb_=150
+                else fr_=70; fg_=136; fb_=150
+                fi
+                # a lit doorway at the foot of the tent
+                if (( n >= 3 && c >= -1 && c <= 0 )); then
+                    fr_=255; fg_=176; fb_=96; dim=$(( n == 3 ? 700 : 900 ))
+                    (( n == 3 )) && g="▄" || g="█"
+                fi
+                bgtable_sty $(( fr_*dim/1000 )) $(( fg_*dim/1000 )) $(( fb_*dim/1000 )) "$r"
+                car_cell "$r" $(( x + c )) "$STY" "$g"
             done
-            bgtable_sty $(( 122 - n*8 )) $(( 78 - n*6 )) $(( 100 - n*7 )) "$r"
-            put "$r" $(( x - half )) "$STY" "$line"
         done
+        car_flush
         r=$(( cy - 5 ))
         (( r >= 1 )) && {
-            bgtable_sty 190 150 90 "$r"
-            put "$r" "$x" "$STY" "╽"
+            bgtable_sty 200 160 96 "$r"; put "$r" "$x" "$STY" "╻"
+            (( r > 1 )) && {
+                bgtable_sty 236 196 110 $(( r - 1 ))
+                put $(( r - 1 )) "$x" "$STY" "▗"
+            }
         }
+        # bunting from the tent's peak to the edge of the ride's rim, sagging
+        x0=$x; y0=$(( (cy - 5) * 4 ))
+        x1=$(( i == 0 ? cx - rim : cx + rim )); y1=$(( (apex + 4) * 4 ))
+        car_bunting "$x0" "$y0" "$x1" "$y1" "$i"
+        x1=$(( i == 0 ? 0 : W + 1 )); y1=$(( (apex + 2) * 4 ))
+        car_bunting "$x1" "$y1" "$x0" "$y0" "$i"
     done
-    # bunting sagging between the two tent poles, behind the ride
-    r=$(( cy - 5 ))
-    if (( r >= 1 )); then
-        for (( c=W/9; c<=W-W/9; c+=4 )); do
-            y=$(( r + (c / 4) % 2 ))
-            (( y < 1 || y > H-1 )) && continue
-            case $(( (c / 4) % 3 )) in
-                0) bgtable_sty 208 88 84 "$y" ;;
-                1) bgtable_sty 226 186 96 "$y" ;;
-                *) bgtable_sty 110 168 186 "$y" ;;
-            esac
-            put "$y" "$c" "$STY" "▾"
+    # light pooled under the ride, in bands that widen as they fall off
+    for (( r=cy+2; r<=cy+3 && r<=H-3; r++ )); do
+        n=$(( r - cy - 2 ))
+        for i in 0 1 2; do
+            hb=$(( rim - n * 3 - i * 7 ))
+            (( hb < 2 )) && continue
+            dim=$(( 12 + i * 7 - n * 6 ))
+            sty $(( BGROW_R[r] + dim )) $(( BGROW_G[r] + dim*2/3 )) \
+                $(( BGROW_B[r] + dim/3 )) \
+                $(( BGROW_R[r] + dim )) $(( BGROW_G[r] + dim*2/3 )) \
+                $(( BGROW_B[r] + dim/3 ))
+            put "$r" $(( cx - hb )) "$STY" "${SPACES:0:$(( hb * 2 + 1 ))}"
         done
-    fi
+    done
     CAR_FAIR=$OUT
     OUT=$save
 }
 
+# a string of pennants between two points (rows in quarter-row units), sagging
+car_bunting() { # x0 y0 x1 y1 seed
+    local x0=$1 y0=$2 x1=$3 y1=$4 c n t x y
+    n=$(( (x1 > x0 ? x1 - x0 : x0 - x1) / 3 ))
+    for (( c=1; c<n; c++ )); do
+        t=$(( c * 1000 / n ))
+        x=$(( x0 + (x1 - x0) * t / 1000 ))
+        y=$(( (y0 + (y1 - y0) * t / 1000 + 8 * t * (1000 - t) / 250000) / 4 ))
+        (( y < 1 || y > H-1 || x < 1 || x > W )) && continue
+        case $(( (c + $5) % 3 )) in
+            0) bgtable_sty 222 92 92 "$y" ;;
+            1) bgtable_sty 236 196 104 "$y" ;;
+            *) bgtable_sty 112 176 196 "$y" ;;
+        esac
+        put "$y" "$x" "$STY" "▾"
+    done
+}
+
+# one horse: body, then a saddle and gold mane over it
+car_horse() { # x y near(1|0) colour-index dim
+    local x=$1 y=$2 near=$3 k=$4 dim=$5 n r br bg bb sr sg sb
+    case $(( k % 3 )) in
+        0) br=250; bg=242; bb=226 ;;      # white
+        1) br=206; bg=200; bb=212 ;;      # dapple grey
+        *) br=214; bg=150; bb=104 ;;      # palomino
+    esac
+    case $(( k % 4 )) in
+        0) sr=214; sg=52;  sb=72  ;;
+        1) sr=72;  sg=140; sb=214 ;;
+        2) sr=236; sg=176; sb=64  ;;
+        *) sr=132; sg=72;  sb=176 ;;
+    esac
+    for n in 0 1 2 3; do
+        r=$(( y + n ))
+        (( r < 1 || r > H-1 )) && continue
+        if (( near )); then
+            # lit from above: a touch darker towards the hooves
+            bgtable_sty $(( br*(dim - n*50)/1000 )) $(( bg*(dim - n*50)/1000 )) \
+                        $(( bb*(dim - n*50)/1000 )) "$r"
+            put_runs "$r" "$x" "$STY" "${CAR_NEAR[$n]}"
+        elif (( n < 3 )); then
+            bgtable_sty $(( br*dim/1000 )) $(( bg*dim/1000 )) $(( bb*dim/1000 )) "$r"
+            put_runs "$r" "$x" "$STY" "${CAR_FAR[$n]}"
+        fi
+    done
+    (( y < 1 )) && return             # a window too short for the details
+    if (( near )); then
+        # saddle across the back, mane down the neck, an eye
+        r=$(( y + 2 ))
+        sty $(( sr*dim/1000 )) $(( sg*dim/1000 )) $(( sb*dim/1000 )) \
+            $(( br*(dim-100)/1000 )) $(( bg*(dim-100)/1000 )) $(( bb*(dim-100)/1000 ))
+        put "$r" $(( x + 3 )) "$STY" "▀▀▀"
+        r=$(( y + 1 ))
+        bgtable_sty $(( 240*dim/1000 )) $(( 190*dim/1000 )) $(( 80*dim/1000 )) "$r"
+        put "$r" $(( x + 7 )) "$STY" "▗"
+        bgtable_sty $(( 240*dim/1000 )) $(( 190*dim/1000 )) $(( 80*dim/1000 )) "$y"
+        put "$y" $(( x + 8 )) "$STY" "▗"
+        sty 40 30 40 $(( br*dim/1000 )) $(( bg*dim/1000 )) $(( bb*dim/1000 ))
+        put "$r" $(( x + 9 )) "$STY" "▘"
+    else
+        r=$(( y + 1 ))
+        sty $(( sr*dim/1000 )) $(( sg*dim/1000 )) $(( sb*dim/1000 )) \
+            $(( br*dim/1000 )) $(( bg*dim/1000 )) $(( bb*dim/1000 ))
+        put "$r" $(( x + 3 )) "$STY" "▀▀"
+    fi
+}
+
 scene_ok_carousel() {
-    local f=$1 r t i x y top msg cx cy apex unit half n g c ph depth bob idx
-    local lum sway drum ride orbit
+    local f=$1 r t i x y top msg cx cy apex rim dw half n c ph depth bob idx
+    local lum sway orbit k s tall
 
     cy=$(( H * 68 / 100 ))
     (( cy < 10 )) && cy=10
     (( cy > H-4 )) && cy=$(( H-4 ))
-    unit=$(( W / 14 )); (( unit < 2 )) && unit=2
-    # the canopy and its valance need six rows over the far-side horses, which
-    # ride at cy-6
+    # four cone rows, the rim and the valance sit over the far-side horses,
+    # which ride from cy-6
     apex=$(( cy - 12 ))
     (( apex < 1 )) && apex=1
-    drum=$(( apex + 6 ))
     cx=$(( W / 2 ))
-    # the ride's radius comes from the canopy, so the platform beneath it and the
-    # orbit the horses swing along stay inside the roof at any window size
-    ride=$(( 5 * unit + 2 ))
-    orbit=$(( ride - 7 )); (( orbit < 4 )) && orbit=4
+    rim=$(( W * 5 / 14 + 2 )); (( rim < 12 )) && rim=12
+    dw=$(( rim / 6 )); (( dw < 3 )) && dw=3
+    orbit=$(( rim - 7 ))
     BG_KIND=4
     if [ "$BG_KEY" != "car$H" ]; then
         bgtable_reset
         for (( r=1; r<=H-1; r++ )); do
-            t=$(( (r-1)*1000 / (H>1 ? H-1 : 1) ))
-            bgtable_row "$r" $(( 18 + 46*t/1000 )) $(( 14 + 30*t/1000 )) \
-                             $(( 40 + 34*t/1000 ))
+            if (( r <= cy )); then
+                t=$(( (r-1)*1000 / (cy > 1 ? cy-1 : 1) ))
+                bgtable_row "$r" $(( 16 + 52*t/1000 )) $(( 12 + 30*t/1000 )) \
+                                 $(( 38 + 36*t/1000 ))
+            else
+                t=$(( (r-cy)*1000 / (H-1-cy > 0 ? H-1-cy : 1) ))
+                bgtable_row "$r" $(( 50 - 10*t/1000 )) $(( 32 - 6*t/1000 )) \
+                                 $(( 46 - 6*t/1000 ))
+            fi
         done
         BG_KEY="car$H"
-        CAR_CANOPY_KEY=""; CAR_FAIR_KEY=""   # both sit on this backdrop
+        CAR_KEY=""; CAR_FAIR_KEY=""   # all of it sits on this backdrop
     fi
     bgtable_paint
+    if (( ! ${#CAR_ASIN[@]} )); then
+        CAR_ASIN=($(awk 'BEGIN{for(u=0;u<=100;u++){x=u/100;
+            printf "%d ", (x>=1 ? 90 : atan2(x, sqrt(1-x*x))*57.29578+0.5)}}'))
+    fi
 
-    # the rest of the fair, lit up behind it
     [ "$CAR_FAIR_KEY" = "$H$W" ] ||
-        { build_carousel_fair "$cy" "$cx"; CAR_FAIR_KEY="$H$W"; }
-    OUT+=$CAR_FAIR
+        { build_carousel_fair "$cy" "$cx" "$rim" "$apex"; CAR_FAIR_KEY="$H$W"; }
+    idx=$(( f % CAR_PHASES ))
+    [ "$CAR_KEY" = "$H$W" ] || { CAR_CANOPY=(); CAR_DRUM=(); CAR_RIDE=(); CAR_KEY="$H$W"; }
+    [ -n "${CAR_RIDE[$idx]:-}" ] ||
+        build_carousel "$idx" "$apex" "$cx" "$rim" "$cy" "$dw"
+    OUT+=${CAR_RIDE[$idx]}
+
+    # stars, kept off the canopy (it went down first, as one raster)
     for (( i=0; i<22; i++ )); do
-        y=$(( 2 + (i * 3) % (apex > 2 ? apex : 2) ))
+        y=$(( 1 + (i * 3) % (apex + 3 > 2 ? apex + 3 : 2) ))
         x=$(( 1 + (i * 41 + i*i*7) % W ))
+        n=$(( y - apex ))
+        (( n >= 0 )) && {
+            half=$(( n < 4 ? rim * (2*n + 2) / 9 : rim ))
+            (( x - cx <= half + 1 && cx - x <= half + 1 )) && continue
+        }
         if (( ${SIN[$(( (f*2 + i*13) % 60 ))]} > 200 )); then
-            bgtable_sty $(( 220 + i % 35 )) $(( 170 + i % 60 )) 110 "$y"
+            bgtable_sty $(( 200 + i % 50 )) $(( 180 + i % 60 )) 150 "$y"
             put "$y" "$x" "$STY" "·"
         fi
     done
 
-    # the far side of the ride, behind the drum: small, dim, riding high
-    for (( i=0; i<8; i++ )); do
-        ph=$(( (f + i * 8) % 60 ))
+    # the far side, behind the drum: small, dim, riding high, heading left
+    for (( i=0; i<CAR_HORSES; i++ )); do
+        ph=$(( (f + i * 60 / CAR_HORSES) % 60 ))
         depth=${SIN[$(( (ph + 15) % 60 ))]}
         (( depth > 500 )) && continue
-        # x is the sprite's left edge, so the 7-wide far horse is pulled back by
-        # half its width to sit centred on the orbit
-        x=$(( cx + (${SIN[$ph]} - 500) * orbit / 500 - 3 ))
-        bob=$(( (${SIN[$(( (f*3 + i*15) % 60 ))]} - 500) / 400 ))
-        y=$(( cy - 7 + bob ))
-        for (( r=y+4; r<=cy-1; r++ )); do
-            (( r < 1 || r > H-1 )) && continue
-            bgtable_sty 120 104 62 "$r"
-            put "$r" $(( x + 3 )) "$STY" "│"
+        x=$(( cx + (${SIN[$ph]} - 500) * orbit / 500 ))
+        bob=$(( ${SIN[$(( (f*2 + i*20) % 60 ))]} > 500 ? 1 : 0 ))
+        y=$(( cy - 6 + bob ))
+        for (( r=apex+6; r<=cy-1; r++ )); do
+            bgtable_sty 136 112 70 "$r"
+            put "$r" "$x" "$STY" "│"
         done
-        for n in 0 1 2 3; do
-            r=$(( y + n ))
-            (( r < 1 || r > H-1 )) && continue
-            case $n in
-                0) bgtable_sty 152 132 120 "$r" ;;
-                1) bgtable_sty 142 122 112 "$r" ;;
-                2) bgtable_sty 130 112 104 "$r" ;;
-                *) bgtable_sty 110 94 88 "$r" ;;
-            esac
-            put "$r" "$x" "$STY" "${CAR_FAR[$n]}"
-        done
+        car_horse $(( x - 4 )) "$y" 0 "$i" $(( 440 + (500 - depth) / 3 ))
     done
+    OUT+=${CAR_DRUM[$idx]}
 
-    # the drum in the middle, with mirror panels catching the bulbs
-    for (( r=drum; r<=cy-1; r++ )); do
-        (( r < 1 )) && continue
-        bgtable_sty 206 180 132 "$r"
-        put "$r" $(( cx - 2 )) "$STY" "▐██▌"
-        # mirror panels: a highlight sliding down the drum as it turns
-        if (( (r + f/2) % 4 == 0 )); then
-            lum=$(( 218 + ${SIN[$(( (f*3 + r*11) % 60 ))]} * 37 / 1000 ))
-            bgtable_sty "$lum" $(( lum - 18 )) $(( lum - 64 )) "$r"
-            put "$r" $(( cx - 1 )) "$STY" "▀▀"
-        fi
-    done
-
-    # the canopy, over the top of the drum and the far-side horses
-    idx=$(( (f / 2) % CAR_PHASES ))
-    [ "$CAR_CANOPY_KEY" = "$H$W$apex" ] ||
-        { CAR_CANOPY=(); CAR_CANOPY_KEY="$H$W$apex"; }
-    [ -n "${CAR_CANOPY[$idx]:-}" ] || build_carousel_canopy "$idx" "$apex" "$cx" "$unit"
-    OUT+=${CAR_CANOPY[$idx]}
-    # the finial, and a pennant snapping in the breeze above it
-    for n in 1 2; do
-        r=$(( apex - n ))
-        (( r < 1 )) && break
-        bgtable_sty 226 196 120 "$r"
-        put "$r" "$cx" "$STY" "│"
-    done
+    # a little gold cupola, the finial, and a pennant snapping in the breeze above it
+    r=$(( apex - 1 ))
+    if (( r >= 1 )); then
+        bgtable_sty 226 172 76 "$r"
+        put "$r" $(( cx - 1 )) "$STY" "▄█▄"
+    fi
     r=$(( apex - 2 ))
     if (( r >= 1 )); then
-        bgtable_sty 232 84 88 "$r"
-        (( (f/4) % 2 )) && put "$r" $(( cx + 1 )) "$STY" "◤" \
-                        || put "$r" $(( cx + 1 )) "$STY" "◥"
+        bgtable_sty 236 196 110 "$r"
+        put "$r" "$cx" "$STY" "│"
     fi
-    # bulbs chasing each other round under the valance
-    r=$(( apex + 5 ))
-    half=$(( 5 * unit + 2 ))
+    r=$(( apex - 2 ))
+    if (( r >= 1 )); then
+        bgtable_sty 236 84 92 "$r"
+        (( (f/4) % 2 )) && put "$r" $(( cx + 1 )) "$STY" "◤" \
+                        || put "$r" $(( cx + 1 )) "$STY" "▀▘"
+    fi
+    # bulbs round the rim, one every stripe boundary, chasing each other
+    r=$(( apex + 4 ))
     if (( r >= 1 && r <= H-1 )); then
-        for (( c=-half; c<=half; c+=3 )); do
-            if (( ((c + half) / 3 + f / 2) % 3 == 0 )); then
-                bgtable_sty 255 238 168 "$r"
-                put "$r" $(( cx + c )) "$STY" "◉"
+        for (( k=0; k<CAR_STRIPES; k++ )); do
+            ph=$(( (k * 3 + f) % 60 ))
+            depth=${SIN[$(( (ph + 15) % 60 ))]}
+            (( depth > 560 )) || continue
+            x=$(( cx + (${SIN[$ph]} - 500) * rim / 500 ))
+            car_angle $(( x - cx )) "$rim"
+            s=$(( (300 + 700 * CCOS / 1000) / 50 * 50 ))
+            if (( (k + f / 3) % 3 == 0 )); then
+                sty 255 246 196 $(( 214*s/1000 )) $(( 156*s/1000 )) $(( 64*s/1000 ))
+                put "$r" "$x" "$STY" "●"
             else
-                bgtable_sty 148 118 78 "$r"
-                put "$r" $(( cx + c )) "$STY" "◦"
+                sty $(( 150*s/1000 )) $(( 84*s/1000 )) $(( 34*s/1000 )) \
+                    $(( 214*s/1000 )) $(( 156*s/1000 )) $(( 64*s/1000 ))
+                put "$r" "$x" "$STY" "●"
             fi
         done
     fi
 
-    # the platform it all stands on
-    for (( r=cy; r<=cy+1 && r<=H-1; r++ )); do
-        half=$(( ride - (r - cy) * 2 ))
-        (( half < 3 )) && half=3
-        tile_of "█" $(( half * 2 + 2 ))
-        bgtable_sty $(( 130 - (r - cy) * 20 )) $(( 96 - (r - cy) * 16 )) 70 "$r"
-        put "$r" $(( cx - half )) "$STY" "${TILE:0:$(( half * 2 + 1 ))}"
-    done
-
-    # the near side, in front of everything: bigger, warmly lit, riding low
-    for (( i=0; i<8; i++ )); do
-        ph=$(( (f + i * 8) % 60 ))
+    # the near side, in front of everything: big, bright, heading right
+    for (( i=0; i<CAR_HORSES; i++ )); do
+        ph=$(( (f + i * 60 / CAR_HORSES) % 60 ))
         depth=${SIN[$(( (ph + 15) % 60 ))]}
         (( depth > 500 )) || continue
-        # likewise for the 11-wide near horse
-        x=$(( cx + (${SIN[$ph]} - 500) * orbit / 500 - 5 ))
-        bob=$(( (${SIN[$(( (f*3 + i*15) % 60 ))]} - 500) / 340 ))
-        y=$(( cy - 4 + bob ))
-        # the brass pole it rides on, running the full height of the ride
+        x=$(( cx + (${SIN[$ph]} - 500) * orbit / 500 ))
+        bob=$(( ${SIN[$(( (f*2 + i*20) % 60 ))]} > 500 ? 1 : 0 ))
+        y=$(( cy - 4 - bob ))
+        # the brass pole, twisted: its shine runs down it as the horse rides
         for (( r=apex+6; r<=cy-1; r++ )); do
-            (( r < 1 || r > H-1 )) && continue
-            bgtable_sty 224 186 104 "$r"
-            put "$r" $(( x + 4 )) "$STY" "│"
+            (( (r + f/2) % 3 )) && bgtable_sty 214 170 88 "$r" \
+                                || bgtable_sty 255 230 150 "$r"
+            put "$r" "$x" "$STY" "┃"
         done
-        for n in 0 1 2 3; do
-            r=$(( y + n ))
-            (( r < 1 || r > H-1 )) && continue
-            case $n in
-                0) bgtable_sty 250 240 222 "$r" ;;
-                1) bgtable_sty 244 230 206 "$r" ;;
-                2) bgtable_sty 234 216 186 "$r" ;;
-                *) bgtable_sty 206 184 156 "$r" ;;
-            esac
-            put "$r" "$x" "$STY" "${CAR_NEAR[$n]}"
-        done
-        # saddle and bridle, so each horse has some colour of its own
-        r=$(( y + 2 ))
-        (( r >= 1 && r <= H-1 )) && {
-            case $(( i % 3 )) in
-                0) bgtable_sty 214 76 92 "$r" ;;
-                1) bgtable_sty 110 160 210 "$r" ;;
-                *) bgtable_sty 226 176 84 "$r" ;;
-            esac
-            put "$r" $(( x + 4 )) "$STY" "▬▬"
-            bgtable_sty 220 60 76 $(( y + 1 ))
-            put $(( y + 1 )) $(( x + 8 )) "$STY" "▪"
-        }
+        car_horse $(( x - 4 )) "$y" 1 "$i" $(( 760 + (depth - 500) / 2 ))
     done
 
-    # the light the ride throws down onto the fairground, brightest under it
-    tile_of "  ░   ░ " $(( W + 12 ))
-    for (( r=cy+2; r<=H-1; r++ )); do
-        lum=$(( 96 - (r - cy) * 8 )); (( lum < 34 )) && lum=34
-        bgtable_sty "$lum" $(( lum * 4 / 5 )) $(( lum / 2 )) "$r"
-        put "$r" 1 "$STY" "${TILE:$(( (f/5 + r * 3) % 8 )):W}"
-        half=$(( ride - (r - cy) * 4 ))
-        if (( half > 2 )); then
-            tile_of "▒░▒ ░" $(( half * 2 + 6 ))
-            bgtable_sty $(( lum + 60 )) $(( lum + 34 )) $(( lum / 2 + 16 )) "$r"
-            put "$r" $(( cx - half )) "$STY" \
-                "${TILE:$(( (f/5 + r) % 5 )):$(( half * 2 + 1 ))}"
-        fi
-    done
-    # the crowd watching from the front, shifting on their feet
-    for (( i=0; i<7; i++ )); do
-        (( H - 2 > cy + 1 )) || break
-        x=$(( 2 + (i * 31 + i*i*13) % (W - 4) ))
-        sway=$(( (${SIN[$(( (f + i*17) % 60 ))]} - 500) / 460 ))
-        bgtable_sty 46 32 36 $(( H - 2 ))
-        put $(( H - 2 )) $(( x + sway )) "$STY" "▄"
-        bgtable_sty 36 25 30 $(( H - 1 ))
-        put $(( H - 1 )) "$x" "$STY" "▐▌"
-    done
+    # a rope barrier on brass posts round the front of the ride
+    r=$(( cy + 3 ))
+    if (( r <= H - 4 )); then
+        bgtable_sty 168 44 60 "$r"
+        tile_of "─" $(( rim * 2 + 4 ))
+        put "$r" $(( cx - rim )) "$STY" "${TILE:0:$(( rim * 2 + 1 ))}"
+        bgtable_sty 230 186 96 "$r"
+        for (( c=-rim; c<=rim; c+=rim/4 )); do
+            put "$r" $(( cx + c )) "$STY" "╹"
+        done
+    fi
+
+    # the crowd in front, shifting on their feet, a few balloons over them
+    if (( H - 3 > cy + 2 )); then
+        (( H - 6 > cy + 4 )) && tall=1 || tall=0
+        for (( i=0; i<W/5; i++ )); do
+            x=$(( 1 + i * 5 + (i * 7 + i*i*3) % 3 ))
+            sway=$(( ${SIN[$(( (f + i*17) % 60 ))]} > 760 ? 1 : 0 ))
+            k=$(( (i * 5 + i*i) % 4 ))
+            # grown-ups stand a head taller than the children between them
+            if (( k && tall )); then
+                bgtable_sty 14 10 18 $(( H - 3 ))
+                put $(( H - 3 )) $(( x + 1 + sway )) "$STY" "▄"
+                bgtable_sty 14 10 18 $(( H - 2 ))
+                put $(( H - 2 )) "$x" "$STY" "▟█▙"
+                bgtable_sty 14 10 18 $(( H - 1 ))
+                put $(( H - 1 )) "$x" "$STY" "███"
+            elif (( k )); then
+                bgtable_sty 14 10 18 $(( H - 2 ))
+                put $(( H - 2 )) $(( x + 1 + sway )) "$STY" "▄"
+                bgtable_sty 14 10 18 $(( H - 1 ))
+                put $(( H - 1 )) "$x" "$STY" "▟█▙"
+            else
+                bgtable_sty 14 10 18 $(( H - 1 ))
+                put $(( H - 1 )) "$x" "$STY" "▗▄▖"
+            fi
+            if (( i % 5 == 2 && H - 4 - tall > cy + 3 )); then
+                y=$(( H - 4 - tall ))
+                bgtable_sty 150 140 150 $(( y + 1 ))
+                put $(( y + 1 )) $(( x + 1 + sway )) "$STY" "╵"
+                case $(( i % 3 )) in
+                    0) bgtable_sty 236 96 120 "$y" ;;
+                    1) bgtable_sty 120 196 236 "$y" ;;
+                    *) bgtable_sty 246 206 96 "$y" ;;
+                esac
+                put "$y" $(( x + 1 + sway )) "$STY" "●"
+            fi
+        done
+    fi
 
     top=$(( apex / 2 - 3 ))
     (( top < 1 )) && top=1
