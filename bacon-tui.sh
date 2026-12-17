@@ -194,6 +194,8 @@ term_size() {
     # exactly W wide, so fills and padding never need re-slicing
     printf -v SPACES "%${W}s" ""
     DASHES=${SPACES// /─}
+    ZEROS=${SPACES// /0}; ONES=${SPACES// /1}   # atom_holes' cover masks
+    ACK=(); ASEEN=()   # cached atom cells are per width
     SCENE_H=0          # invalidate the cached palette / scene geometry
     LOG_DIRTY=1
 }
@@ -473,8 +475,7 @@ fill_row() { # row r g b
 #   OUT -> FRAME_OUT (may be empty: nothing changed)
 PREV_ROW=()
 SEG_STRIDE=1024                      # segment slots per row
-ATOMROW=()
-SC=(); SE=(); SS=(); ST=(); SA=(); NSEG=()  # start col, end col (excl.), style,
+SC=(); SE=(); SS=(); ST=(); SA=(); NSEG=(); COV=()  # start col, end col (excl.), style,
                                             # text, atomic flag
 
 # put_atom row col width text: one segment carrying several styles. A segment
@@ -499,15 +500,14 @@ seg_add() {
         e=$(( c + ${#txt} ))
     fi
     b=$(( r * SEG_STRIDE )); n=${NSEG[r]:-0}
-    # rows holding an atomic segment (never cut; anything later just paints
-    # over it) need the extra SA test; the rest skip it
-    local hasa=${ATOMROW[r]:-0}
-    (( atom )) && ATOMROW[r]=1
     for (( k=b; k<b+n; k++ )); do
         # dead, entirely to the left, or entirely to the right: one arithmetic
         # test, since this loop is the hottest code in the whole render
-        if (( hasa )); then (( SE[k] <= c || SC[k] >= e || SA[k] )) && continue
-        else                (( SE[k] <= c || SC[k] >= e )) && continue; fi
+        (( SE[k] <= c || SC[k] >= e )) && continue
+        # an atomic segment is never cut here, but sending it whole and then
+        # painting over it writes those cells twice, which tmux (no mode
+        # 2026) shows as flicker. Note the span; atom_holes skips it on send.
+        if (( SA[k] )); then COV[k]+="$c:$e "; continue; fi
         se=${SE[k]}; sc=${SC[k]}; t=${ST[k]}
         if (( sc < c )); then
             if (( se > e )); then            # new one sits inside: keep both ends
@@ -523,6 +523,130 @@ seg_add() {
     done
     SC[b+n]=$c; SE[b+n]=$e; SS[b+n]=$sty; ST[b+n]=$txt; SA[b+n]=$atom
     NSEG[r]=$(( n + 1 ))
+}
+
+# atom_holes: atomic segment k of row r as it is sent, minus the columns that
+# later segments cover (COV[k], "start:end " spans), so no cell is written
+# twice. Covered columns become 1s in a 0/1 mask, so finding the visible runs
+# is pattern trimming, not a loop per column.
+#   txt (the body) -> HOLE_S
+#
+# A static raster row (flatten_raster) is a couple of hundred escapes long
+# and the same every frame, so walking it each time is too slow. The second
+# time a row's body is seen it is cut into one cell per column (AC_<slot>,
+# with AF_<slot> the full style in force there), and from then on each
+# visible run is a single array slice. Each slot is its own small array: a
+# slice of one big sparse array costs ~0.4ms in bash 3.2, of a small one 9us. Bodies that change every frame (a banner's sheen) are
+# small, and are walked directly by atom_walk.
+ACK=(); ASEEN=(); ANEXT=()
+atom_holes() {
+    local IFS=' ' m=$ZEROS iv a z w c0=${SC[k]} sl=$(( r * 2 )) slot=-1 sub o v run
+    for iv in ${COV[k]}; do
+        a=$(( ${iv%%:*} - 1 )); z=$(( ${iv#*:} - 1 ))
+        (( a < 0 )) && a=0; (( z > W )) && z=$W
+        (( z > a )) && m=${m:0:a}${ONES:0:z-a}${m:z}
+    done
+    w=${ST[k]#$'\035'}; w=${w%%$'\035'*}
+    if [ "${ACK[sl]:-}" = "$txt" ]; then slot=$sl
+    elif [ "${ACK[sl+1]:-}" = "$txt" ]; then slot=$(( sl + 1 ))
+    elif [ "${ASEEN[r]:-}" = "$txt" ]; then
+        slot=$(( sl + ${ANEXT[r]:-0} )); ANEXT[r]=$(( 1 - ${ANEXT[r]:-0} ))
+        atom_cells "$slot" "$w" || slot=-1
+    else
+        ASEEN[r]=$txt
+    fi
+    (( slot < 0 )) && { atom_walk; return; }
+    sub=${m:c0-1:w}
+    while (( ${#sub} < w )); do sub+=${ZEROS:0:w-${#sub}}; done   # off the edge
+    HOLE_S=""; o=0
+    IFS=
+    while (( o < w )); do
+        v=${sub:o}; v=${v%%1*}; v=${#v}            # visible run
+        if (( v )); then
+            # slice in place: copying the slot out costs ~0.4ms, this ~20us.
+            # Quoted, or bash 3.2 joins the [*] with spaces whatever IFS is.
+            eval "run=\"\${AF_$slot[o]}\${AC_$slot[*]:o:v}\""
+            HOLE_S+=$'\033[0m\033['"$r;$(( c0 + o ))H$run"
+            o=$(( o + v ))
+        fi
+        (( o < w )) || break
+        v=${sub:o}; v=${v%%0*}; o=$(( o + ${#v} ))  # covered run
+    done
+}
+
+# split atomic body txt into AC_/AF_ for cache slot $1 (width $2); fails,
+# leaving the slot empty, if the body does not paint every column it spans
+atom_cells() {
+    local c0=${SC[k]} w=$2 col=${SC[k]} st="" prev p tx hd fin l i
+    local -a pcs fs ch cl fl
+    IFS=$'\036'; set -f; pcs=($txt); set +f; IFS=' '
+    for (( p=0; p<${#pcs[@]}; p++ )); do
+        tx=${pcs[p]}
+        if (( p )); then
+            hd=${tx%%[A-Za-z]*}              # "[38;2;1;2;3"
+            tx=${tx:${#hd}}; fin=${tx:0:1}; tx=${tx:1}
+            case $fin$hd in
+                H*)     col=${hd##*;}; [ "$col" = "$hd" ] && col=1 ;;
+                m\[|m\[0) st="" ;;
+                *)      st+=$'\033'"$hd$fin" ;;
+            esac
+        fi
+        l=${#tx}
+        for (( i=0; i<l; i++ )); do
+            fs[col]=$st; ch[col]=${tx:i:1}; col=$(( col + 1 ))
+        done
+    done
+    prev=$'\001'
+    for (( col=c0; col<c0+w; col++ )); do
+        [ -n "${ch[col]+x}" ] || { ACK[$1]=""; return 1; }
+        if [ "${fs[col]}" != "$prev" ]; then
+            cl[col-c0]=$'\033[0m'"${fs[col]}${ch[col]}"; prev=${fs[col]}
+        else
+            cl[col-c0]=${ch[col]}
+        fi
+        fl[col-c0]=${fs[col]}
+    done
+    eval "AC_$1=(\"\${cl[@]}\"); AF_$1=(\"\${fl[@]}\")"
+    ACK[$1]=$txt
+}
+
+# the uncached path: walk the body piece by piece. Every style escape is
+# kept, since styles carry forward; cursor moves in the body only set the
+# column, and a move is sent wherever the text resumes after a hole.
+# Uses atom_holes' mask m.
+atom_walk() {
+    local col=${SC[k]} oc=-1 p hd fin tx l mm o v x
+    local -a pcs
+    HOLE_S=$'\033[0m'
+    IFS=$'\036'; set -f; pcs=($txt); set +f; IFS=' '
+    for (( p=0; p<${#pcs[@]}; p++ )); do
+        tx=${pcs[p]}
+        if (( p )); then
+            hd=${tx%%[A-Za-z]*}
+            tx=${tx:${#hd}}; fin=${tx:0:1}; tx=${tx:1}
+            if [ "$fin" = H ]; then
+                col=${hd##*;}; [ "$col" = "$hd" ] && col=1
+            else
+                HOLE_S+=$'\033'"$hd$fin"
+            fi
+        fi
+        l=${#tx}
+        (( l )) || continue
+        mm=${m:col-1:l}
+        while (( ${#mm} < l )); do mm+=${ZEROS:0:l-${#mm}}; done
+        o=0
+        while (( o < l )); do
+            v=${mm:o}; v=${v%%1*}; v=${#v}
+            if (( v )); then
+                x=$(( col + o ))
+                (( x != oc )) && HOLE_S+=$'\033['"$r;${x}H"
+                HOLE_S+=${tx:o:v}; oc=$(( x + v )); o=$(( o + v ))
+            fi
+            (( o < l )) || break
+            v=${mm:o}; v=${v%%0*}; o=$(( o + ${#v} ))
+        done
+        col=$(( col + l ))
+    done
 }
 
 # Scene transitions. When what is on screen changes (state flip, a new
@@ -598,7 +722,7 @@ compose_frame() {
     # quadratic on UTF-8 text in bash 3.2 (over a second per frame)
     local IFS=$'\033' part i hd pre sg mv r="" c=0 sty="" txt="" s k b
     local -a parts ap
-    NSEG=(); ATOMROW=()
+    NSEG=(); COV=()
     set -f
     parts=($OUT)
     set +f
@@ -639,6 +763,10 @@ compose_frame() {
                 # \036 -> ESC by split and join: ${txt//…/…} on UTF-8
                 # text costs ~10ms a row in bash 3.2
                 txt=${ST[k]#$'\035'*$'\035'}
+                if [ -n "${COV[k]:-}" ]; then
+                    atom_holes; s+=$HOLE_S
+                    continue
+                fi
                 IFS=$'\036'; set -f; ap=($txt); set +f; IFS=$'\033'
                 s+=$'\033[0m\033['"$r;${SC[k]}H${ap[*]}"
             else
